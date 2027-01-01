@@ -125,6 +125,19 @@ impl<'a> Policy<'a> {
     fn protected(&self, path: &Path) -> bool {
         critical(path) || path.ancestors().any(|p| self.protected.contains(p))
     }
+    pub(crate) fn environment_issue(&self, path: &Path) -> Option<String> {
+        if critical(path) || Self::intersects(&self.protected,path) {
+            return Some("Protected path or application data".into());
+        }
+        if Self::intersects(&self.excluded,path) || self.excluded(path,Path::new("")) {
+            return Some("Excluded by current settings".into());
+        }
+        let root = self.config.roots.iter().find(|r|path.starts_with(r));
+        if let Some(root) = root && !self.approved_folder(path) {
+            return Some("Excluded within the selected scan root".into());
+        }
+        None
+    }
     #[cfg(test)]
     pub(crate) fn permits_recovery(&self, path: &Path) -> bool {
         !critical(path)
@@ -137,6 +150,19 @@ impl<'a> Policy<'a> {
         summary.reclaimable = Size::default();
         summary.plan_eligible = Size::default();
         summary.artifacts = ArtifactStorage::default();
+        for item in &mut summary.environments {
+            let path = Path::new(&item.location.path);
+            item.risk = item.location.risk;
+            if self.environment_issue(path).is_some()
+                || !self.approved_folder(path)
+                || self.config.environments.get(&item.location.path).is_none_or(|s|s.grant != item.grant)
+                || summary.exclusions != self.config.settings.exclusions
+                || summary.depth != Some(self.config.settings.depth)
+                || item.node_id.is_none()
+                || item.evidence.incomplete || item.evidence.sensitive || item.evidence.excluded || item.evidence.special {
+                item.risk = Risk::Protected;
+            }
+        }
         for (idx, project) in summary.projects.iter_mut().enumerate() {
             if project.ecosystems.is_empty() {
                 project.ecosystems.push(project.ecosystem.clone())

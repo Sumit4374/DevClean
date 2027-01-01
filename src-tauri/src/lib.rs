@@ -4,6 +4,7 @@ mod desktop;
 pub use desktop::run;
 pub mod cleanup;
 mod detection;
+pub mod environment;
 mod fingerprint;
 pub mod identity;
 pub mod model;

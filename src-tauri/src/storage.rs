@@ -64,6 +64,8 @@ pub enum PolicyKind {
 
 pub enum ConfigChange {
     Approve(Vec<String>),
+    IncludeEnvironment(crate::environment::Location),
+    RemoveEnvironment(String),
     RemoveRoot(String),
     Theme(Theme),
     Units(Units),
@@ -198,12 +200,15 @@ impl Store {
                     config.approve_root(&path)?;
                 }
             }
+            ConfigChange::IncludeEnvironment(location) => config.include_environment(location)?,
+            ConfigChange::RemoveEnvironment(id) => config.remove_environment(&id)?,
             ConfigChange::RemoveRoot(path) => {
                 if !config.roots.contains(&path) {
                     return Err("Unknown folder".into());
                 }
                 config.roots.retain(|p| p != &path);
                 config.grants.remove(&path);
+                config.environments.retain(|p,_| !Path::new(p).starts_with(&path));
             }
             ConfigChange::Theme(theme) => config.settings.theme = theme,
             ConfigChange::Units(units) => config.settings.units = units,
@@ -257,6 +262,7 @@ impl Store {
         }
         Policy::new(&config)?;
         let changed = previous.roots != config.roots
+            || previous.environments != config.environments
             || previous.grants != config.grants
             || previous.protected != config.protected
             || previous.excluded != config.excluded

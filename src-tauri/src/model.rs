@@ -42,6 +42,7 @@ pub struct Config {
     pub settings: Settings,
     pub roots: Vec<String>,
     pub grants: std::collections::BTreeMap<String, crate::identity::RootGrant>,
+    pub environments: std::collections::BTreeMap<String, crate::environment::Selection>,
     #[serde(skip_deserializing)]
     pub reapproval: Vec<String>,
     #[serde(skip)]
@@ -73,6 +74,7 @@ impl Config {
         {
             return Err("Choose the already selected parent folder to renew its approval".into());
         }
+        self.environments.retain(|p,_| !Path::new(p).starts_with(path));
         self.roots.retain(|p| !Path::new(p).starts_with(path));
         self.grants.retain(|p, _| !Path::new(p).starts_with(path));
         self.roots.push(path.into());
@@ -289,6 +291,7 @@ pub struct Summary {
     pub limited: u64,
     pub projects: Vec<Project>,
     pub candidates: Vec<Candidate>,
+    pub environments: Vec<crate::environment::Inventory>,
     pub largest: Vec<Node>,
     pub warnings: Vec<String>,
 }

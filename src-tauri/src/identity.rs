@@ -56,7 +56,7 @@ impl RootGrant {
             .map_err(|e| format!("Cannot access this folder: {e}"))?;
         Self::from_fd(&fd, generation)
     }
-    fn from_fd(fd: &rustix::fd::OwnedFd, generation: i64) -> Result<Self, String> {
+    pub(crate) fn from_fd(fd: &rustix::fd::OwnedFd, generation: i64) -> Result<Self, String> {
         let stat = fs::fstat(fd).map_err(|e| e.to_string())?;
         let mount = fs::statx(fd, "", fs::AtFlags::EMPTY_PATH, fs::StatxFlags::MNT_ID)
             .map_err(|e| format!("Cannot verify the root mount: {e}"))?;
