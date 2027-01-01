@@ -8,6 +8,7 @@ import {
   Boxes,
   Layers,
   Database,
+  Server,
   ListChecks,
   History,
   Archive,
@@ -37,6 +38,7 @@ import { Projects, Artifacts, Queue } from "./projects";
 import { Explorer } from "./explorer";
 import { Preferences, ScanHistory } from "./settings";
 import { CleanupHistory } from "./operations";
+import { Environments } from "./environments";
 
 const groups: [string, [Page, LucideIcon][]][] = [
   [
@@ -53,6 +55,7 @@ const groups: [string, [Page, LucideIcon][]][] = [
       ["Dependencies", Boxes],
       ["Build Artifacts", Layers],
       ["Tool Caches", Database],
+      ["Developer Environments", Server],
     ],
   ],
   [
@@ -315,6 +318,8 @@ function CurrentPage() {
       return <Explorer />;
     case "Projects":
       return <Projects />;
+    case "Developer Environments":
+      return <Environments />;
     case "Cleanup Queue":
       return <Queue />;
     case "Cleanup History":
@@ -442,8 +447,11 @@ export function App() {
                 page !== "Cleanup History" &&
                 config.reapproval.length > 0 && (
                   <p className="notice" role="alert">
-                    Select the affected folders again in Settings before
-                    scanning.
+                    {config.reapproval.some(
+                      (path) => config.environments?.[path],
+                    )
+                      ? "Renew environment approvals in Developer Environments and other folder approvals in Settings before scanning."
+                      : "Select the affected folders again in Settings before scanning."}
                   </p>
                 )}
               <CurrentPage />

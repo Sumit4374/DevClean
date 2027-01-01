@@ -83,6 +83,21 @@ impl<'a> Policy<'a> {
                 return Err("Selected root is excluded".into());
             }
         }
+        for (path, selection) in &self.config.environments {
+            if selection.location.path != *path || !self.approved_folder(Path::new(path)) {
+                return Err(
+                    "An environment is excluded or outside the scan scope. Review your settings."
+                        .into(),
+                );
+            }
+            if crate::identity::RootGrant::capture(path, selection.grant.generation).as_ref()
+                != Ok(&selection.grant)
+            {
+                return Err(format!(
+                    "Folder approval required. Rediscover and approve this location again. {path}"
+                ));
+            }
+        }
         Ok(())
     }
     pub fn approved_folder(&self, path: &Path) -> bool {
@@ -126,14 +141,13 @@ impl<'a> Policy<'a> {
         critical(path) || path.ancestors().any(|p| self.protected.contains(p))
     }
     pub(crate) fn environment_issue(&self, path: &Path) -> Option<String> {
-        if critical(path) || Self::intersects(&self.protected,path) {
+        if critical(path) || Self::intersects(&self.protected, path) {
             return Some("Protected path or application data".into());
         }
-        if Self::intersects(&self.excluded,path) || self.excluded(path,Path::new("")) {
+        if Self::intersects(&self.excluded, path) || self.excluded(path, Path::new("")) {
             return Some("Excluded by current settings".into());
         }
-        let root = self.config.roots.iter().find(|r|path.starts_with(r));
-        if let Some(root) = root && !self.approved_folder(path) {
+        if self.config.roots.iter().any(|r| path.starts_with(r)) && !self.approved_folder(path) {
             return Some("Excluded within the selected scan root".into());
         }
         None
@@ -147,6 +161,8 @@ impl<'a> Policy<'a> {
     }
     pub fn apply(&self, summary: &mut Summary) {
         let mut projects = HashMap::new();
+        let environment_paths: BTreeSet<_> =
+            self.config.environments.keys().map(PathBuf::from).collect();
         summary.reclaimable = Size::default();
         summary.plan_eligible = Size::default();
         summary.artifacts = ArtifactStorage::default();
@@ -155,11 +171,19 @@ impl<'a> Policy<'a> {
             item.risk = item.location.risk;
             if self.environment_issue(path).is_some()
                 || !self.approved_folder(path)
-                || self.config.environments.get(&item.location.path).is_none_or(|s|s.grant != item.grant)
+                || self
+                    .config
+                    .environments
+                    .get(&item.location.path)
+                    .is_none_or(|s| s.grant != item.grant)
                 || summary.exclusions != self.config.settings.exclusions
                 || summary.depth != Some(self.config.settings.depth)
                 || item.node_id.is_none()
-                || item.evidence.incomplete || item.evidence.sensitive || item.evidence.excluded || item.evidence.special {
+                || item.evidence.incomplete
+                || item.evidence.sensitive
+                || item.evidence.excluded
+                || item.evidence.special
+            {
                 item.risk = Risk::Protected;
             }
         }
@@ -182,6 +206,9 @@ impl<'a> Policy<'a> {
             }
             if Self::intersects(&self.protected, path) {
                 protect("Protected ancestor or descendant")
+            }
+            if Self::intersects(&environment_paths, path) {
+                protect("Environment storage is inventory only")
             }
             if Self::intersects(&self.excluded, path) || c.evidence.excluded {
                 protect("Excluded path")

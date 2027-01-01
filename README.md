@@ -2,11 +2,11 @@
 
 **Read-only Linux alpha candidate · v0.1.0-alpha.1**
 
-DevClean is a local, read-only Linux desktop utility for developers. A workspace can accumulate gigabytes of build output, dependencies and virtual environments. DevClean shows which projects own that space and what it might take to rebuild the artifacts.
+DevClean is a local, read-only Linux desktop utility for developers. It shows how much storage projects, shared dependency stores, build caches and installed toolchains use. It explains the evidence for each match and what you would need to restore it.
 
 **DevClean analyzes storage and validates cleanup previews. It cannot delete files, move them to trash or reclaim space automatically.** Scans start only when you request one.
 
-The screenshots show the current desktop app on KDE Plasma Wayland after a real scan of five synthetic Rust, npm, pnpm, Python and Maven projects.
+The alpha screenshots show KDE Plasma Wayland after a scan of five synthetic Rust, npm, pnpm, Python and Maven projects. The [Developer Environments screenshot](docs/phase-3a-inventory.png) shows a separate synthetic scan from the [Phase 3A development build](docs/phase-3a-report.md).
 
 ![Dashboard showing five projects and 74.04 MiB scanned](docs/alpha/scan.png)
 
@@ -40,17 +40,27 @@ For a self-contained local debug build with bundled web assets, use `pnpm tauri 
 
 When upgrading from Phase 2A, open **Settings**, choose each previously selected folder again and run a new scan. The app keeps older history for browsing. It also requests renewed approval when a directory is replaced or its mount identity changes. A settings conflict reloads the latest configuration for review.
 
+## Developer Environments
+
+1. Open **Developer Environments** and select **Discover locations**. DevClean checks known directory names and environment settings for Node.js, Python, JVM, Rust, Go and mobile development tools. Discovery leaves scan scope unchanged.
+2. Expand **Detection and restoration guidance** to see why a location matched and what may depend on it. Select **Choose folder** and confirm the exact directory in the native picker. A location already inside a scan root gets its own inventory entry within that root.
+3. Select **Scan all approved roots**. This includes existing project folders. Search by tool or path, filter by ecosystem or category, or choose **Explore** to inspect an observed directory. The breakdown covers the selected snapshot.
+4. Use **Remove from inventory** to drop a location. This also removes a root added solely for that location. An independently approved parent stays in scope. Previously saved observations remain in history.
+
+The [detection guide](docs/detection.md) lists supported layouts and overrides. Installed environments, SDKs, toolchains and emulator disks can contain important local data. All environment inventory stays outside cleanup previews and estimates.
+
 ## Storage and privacy
 
 Allocated space uses Linux block counts multiplied by 512. Apparent size sums metadata lengths. Both include directory entries and count hard-linked files once per scan. The scanner follows no symbolic links, avoids nested mounts and reports skipped entries. Nested projects have inclusive totals in the project list. The ecosystem breakdown attributes each entry to its nearest project once and groups multi-ecosystem projects under Mixed. Shared hard-link bytes are excluded from reclaimable estimates.
 
-Snapshots and settings live in the local application data directory under `org.devclean.desktop/devclean.sqlite`. The default retention is 20 snapshots. Paths and metadata are sensitive. DevClean reads directory entries and metadata, never uploads information, and has no account, telemetry, remote code or background scan.
+Snapshots and settings live in the local application data directory under `org.devclean.desktop/devclean.sqlite`. The default retention is 20 snapshots. Paths and metadata are sensitive. DevClean reads directory entries and metadata, never uploads information, and has no account, telemetry, remote code or background scan. Discovery checks a finite list of paths only when requested. It reads no tool configuration files and runs no package managers.
 
 ## Current limitations
 
 - This is a metadata walk over a changing filesystem. Results may be partial. Sparse files, shared extents, compressed storage and filesystem snapshots can affect physical space estimates.
 - The explorer shows directories and files of at least 64 MiB in pages of 200. Smaller files contribute to direct storage. The scanner limits scope to 32 roots, 250,000 indexed entries and 500,000 distinct hard-linked inodes.
 - Detection uses built-in rules. Project-level Git information indicates repository presence. The app does not inspect branches, changes or file contents. A candidate is a heuristic, and estimates do not predict how much space a deletion would free.
+- A tool can use a custom path visible only to a shell or configuration file. The desktop sees its own environment. Directory matches can be stale or ambiguous. Overlapping inventory locations require a choice of one folder.
 - Each scan walks the selected scope again. Incremental indexing, container and AI inventories, community rules, cleanup execution, Windows and macOS are future work.
 - Scan depth applies from each approved root to discovery and planning. A directory with more than 100,000 entries cannot supply a complete fingerprint. A preview checks at most 500,000 entries. Linked trees, incomplete evidence and high-risk artifacts contribute zero to plan eligibility.
 - Validation records a separate time for each item. Project markers and subtree metadata can change after inspection. See the [Phase 2A.1 report](docs/phase-2a1-report.md).

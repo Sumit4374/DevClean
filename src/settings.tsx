@@ -12,6 +12,7 @@ export function Preferences() {
 }
 function PreferencesForm({ config }: { config: import("./model").Config }) {
   const busy = useWorkspace((s) => s.busy);
+  const navigate = useWorkspace((s) => s.navigate);
   const update = useWorkspace((s) => s.update);
   const [draft, setDraft] = useState(config.settings);
   const [patterns, setPatterns] = useState(
@@ -34,12 +35,21 @@ function PreferencesForm({ config }: { config: import("./model").Config }) {
         {config.roots.map((path) => (
           <div className="row" key={path}>
             <Folder />
-            <span className="flex-1 wrap">{path}</span>
-            {config.reapproval.includes(path) && (
-              <span role="alert">
-                Choose this folder again to renew approval.
-              </span>
-            )}
+            <span className="flex-1 wrap">
+              {path}
+              {config.environments?.[path] && (
+                <small>
+                  {config.environments[path].location.tool} · Developer
+                  environment
+                </small>
+              )}
+            </span>
+            {config.reapproval.includes(path) &&
+              !config.environments?.[path] && (
+                <span role="alert">
+                  Choose this folder again to renew approval.
+                </span>
+              )}
             <Button
               variant="icon"
               disabled={busy}
@@ -50,6 +60,11 @@ function PreferencesForm({ config }: { config: import("./model").Config }) {
             </Button>
           </div>
         ))}
+        {config.reapproval.some((path) => config.environments?.[path]) && (
+          <Button onClick={() => navigate("Developer Environments")}>
+            Renew environment approvals
+          </Button>
+        )}
         {!config.roots.length && (
           <p>Choose one or more folders to scan manually.</p>
         )}

@@ -151,6 +151,17 @@ aside {
 nav section {
   margin-top: 24px;
 }
+aside nav {
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+aside button {
+  text-align: left;
+}
+aside button[aria-current="page"] {
+  scroll-margin: 4px;
+}
 nav section:first-child {
   margin-top: 18px;
 }
@@ -791,6 +802,12 @@ h2 + p {
   }
   aside button {
     height: 32px;
+  }
+  aside nav section {
+    margin-top: 8px;
+  }
+  aside nav h3 {
+    margin-bottom: 4px;
   }
   .content {
     padding-top: 18px;

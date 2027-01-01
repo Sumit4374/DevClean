@@ -19,6 +19,7 @@ struct App {
     db: Arc<Mutex<Store>>,
     active: Arc<Mutex<Sessions>>,
     planner: Arc<Planner>,
+    discovery: Arc<Mutex<Option<crate::environment::Discovery>>>,
 }
 impl App {
     fn change(&self, generation: i64, change: ConfigChange) -> Result<Config> {
@@ -118,6 +119,69 @@ async fn ancestors(state: State<'_, App>, scan: i64, id: usize) -> Result<Vec<No
     state.query(move |db| db.ancestors(scan, id)).await
 }
 #[tauri::command]
+async fn discover_environments(state: State<'_, App>) -> Result<crate::environment::Discovery> {
+    let cache = state.discovery.clone();
+    let config = state.query(Store::config).await?;
+    tokio::task::spawn_blocking(move || {
+        let mut latest = cache.lock().unwrap();
+        *latest = None;
+        let report = crate::environment::discover_local(&config)?;
+        *latest = Some(report.clone());
+        Ok(report)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn choose_environment(
+    app: tauri::AppHandle,
+    state: State<'_, App>,
+    generation: i64,
+    id: String,
+) -> Result<Config> {
+    let location = state
+        .discovery
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|report| report.locations.iter().find(|l| l.id == id))
+        .cloned()
+        .ok_or("Discover locations again before approval")?;
+    if let Some(reason) = &location.blocked {
+        return Err(reason.clone());
+    }
+    let path = location.path.clone();
+    let chosen = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("Approve this exact environment folder")
+            .set_directory(path)
+            .set_can_create_directories(false)
+            .blocking_pick_folder()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(chosen) = chosen else {
+        return configuration(state).await;
+    };
+    if chosen.into_path().map_err(|e| e.to_string())?.to_str() != Some(&location.path) {
+        return Err(
+            "The selected folder differs from the discovered location. Nothing was added.".into(),
+        );
+    }
+    state.change(
+        generation,
+        ConfigChange::IncludeEnvironment(Box::new(location)),
+    )
+}
+
+#[tauri::command]
+fn remove_environment(state: State<'_, App>, generation: i64, id: String) -> Result<Config> {
+    state.change(generation, ConfigChange::RemoveEnvironment(id))
+}
+
+#[tauri::command]
 async fn choose_folders(
     app: tauri::AppHandle,
     state: State<'_, App>,
@@ -158,6 +222,14 @@ fn check_approvals(mut config: Config) -> Config {
         })
         .cloned()
         .collect();
+    for (path, selection) in &config.environments {
+        if !config.reapproval.contains(path)
+            && crate::identity::RootGrant::capture(path, selection.grant.generation).as_ref()
+                != Ok(&selection.grant)
+        {
+            config.reapproval.push(path.clone());
+        }
+    }
     config
 }
 #[tauri::command]
@@ -342,6 +414,7 @@ pub fn run() {
                 db: Arc::new(Mutex::new(db)),
                 active: Default::default(),
                 planner: Default::default(),
+                discovery: Default::default(),
             });
             Ok(())
         })
@@ -353,6 +426,9 @@ pub fn run() {
             cleanup_plan_status,
             cancel_cleanup_plan,
             choose_folders,
+            discover_environments,
+            choose_environment,
+            remove_environment,
             remove_folder,
             settings,
             project_policy,

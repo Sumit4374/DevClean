@@ -7,6 +7,7 @@ import {
   initialConfig,
   bytes,
   type Summary,
+  type EnvironmentLocation,
   type PlanView,
   type CleanupOperation,
 } from "./model";
@@ -155,6 +156,119 @@ afterEach(() => {
   vi.restoreAllMocks();
   useWorkspace.setState(useWorkspace.getInitialState());
 });
+it("probes developer locations only on request and supports empty results and retry", async () => {
+  const discover = vi
+    .spyOn(api, "discoverEnvironments")
+    .mockRejectedValueOnce("Discovery unavailable")
+    .mockResolvedValue({ locations: [], warnings: [] });
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Developer Environments" }),
+  );
+  expect(discover).not.toHaveBeenCalled();
+  const button = screen.getByRole("button", { name: "Discover locations" });
+  fireEvent.click(button);
+  await screen.findByText("Discovery unavailable");
+  fireEvent.click(button);
+  await screen.findByText("No developer locations found");
+  expect(discover).toHaveBeenCalledTimes(2);
+  expect(api.scan).not.toHaveBeenCalled();
+});
+
+it("requires folder approval and a separate scan before showing environment storage", async () => {
+  const location: EnvironmentLocation = {
+    id: "store-id",
+    path: "/tmp/sample",
+    tool: "pnpm",
+    ecosystem: "Node.js",
+    category: "Store",
+    shared: true,
+    risk: "Review",
+    confidence: "High",
+    purpose: "Dependencies",
+    evidence: "Found files",
+    guidance: "Verify dependencies",
+    limitation: "Local packages",
+    blocked: null,
+  };
+  const grant = { generation: 1 };
+  vi.spyOn(api, "discoverEnvironments").mockResolvedValue({
+    locations: [
+      location,
+      {
+        ...location,
+        id: "blocked",
+        path: "/tmp/other",
+        tool: "pip",
+        ecosystem: "Python",
+        category: "Cache",
+        blocked: "Protected folder",
+      },
+    ],
+    warnings: ["One location was skipped"],
+  });
+  const choose = vi.spyOn(api, "chooseEnvironment").mockResolvedValue({
+    ...initialConfig,
+    generation: 1,
+    roots: [location.path],
+    environments: { [location.path]: { location, addedRoot: true, grant } },
+  });
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Developer Environments" }),
+  );
+  fireEvent.click(screen.getByText("Discover locations"));
+  await screen.findByText("Protected folder");
+  expect(screen.getAllByText("Not scanned")).toHaveLength(2);
+  expect(
+    screen.getAllByRole("button", { name: "Choose folder" })[1],
+  ).toHaveProperty("disabled", true);
+  fireEvent.change(screen.getByLabelText("Environment ecosystem"), {
+    target: { value: "Node.js" },
+  });
+  expect(screen.queryByText("pip")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Choose folder" }));
+  await screen.findByText("Included in the next scan.");
+  expect(choose).toHaveBeenCalledWith(0, location.id);
+  expect(api.scan).not.toHaveBeenCalled();
+  vi.mocked(api.scan).mockImplementationOnce(async () => {
+    const start = {
+      session: "environment-scan",
+      sequence: 0,
+      phase: "running" as const,
+      progress: null,
+      snapshot: null,
+      error: null,
+    };
+    vi.mocked(api.status).mockResolvedValue({
+      ...start,
+      sequence: 1,
+      phase: "completed",
+      snapshot: 1,
+    });
+    vi.mocked(api.snapshot).mockResolvedValue({
+      ...summary,
+      candidates: [],
+      environments: [
+        {
+          location,
+          grant,
+          size,
+          nodeId: 0,
+          risk: "Review",
+          warning: null,
+          evidence: summary.candidates[0].evidence,
+        },
+      ],
+    });
+    return start;
+  });
+  fireEvent.click(screen.getByText("Scan all approved roots"));
+  await screen.findByText("Environment storage by ecosystem");
+  expect(
+    screen.getAllByText(bytes(size.apparent, "binary") + " apparent"),
+  ).toHaveLength(2);
+  expect(screen.getByText("Explore")).toBeTruthy();
+});
+
 it("refreshes protected selections after a configuration conflict without retrying the mutation", async () => {
   await screen.findByText("Welcome to DevClean");
   useWorkspace.getState().show(summary);

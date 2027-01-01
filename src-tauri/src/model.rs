@@ -74,7 +74,11 @@ impl Config {
         {
             return Err("Choose the already selected parent folder to renew its approval".into());
         }
-        self.environments.retain(|p,_| !Path::new(p).starts_with(path));
+        for (p, selection) in &mut self.environments {
+            if Path::new(p).starts_with(path) {
+                selection.added_root = false;
+            }
+        }
         self.roots.retain(|p| !Path::new(p).starts_with(path));
         self.grants.retain(|p, _| !Path::new(p).starts_with(path));
         self.roots.push(path.into());
@@ -291,6 +295,7 @@ pub struct Summary {
     pub limited: u64,
     pub projects: Vec<Project>,
     pub candidates: Vec<Candidate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub environments: Vec<crate::environment::Inventory>,
     pub largest: Vec<Node>,
     pub warnings: Vec<String>,

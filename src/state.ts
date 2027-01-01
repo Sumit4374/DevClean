@@ -18,6 +18,7 @@ export type Page =
   | "Dependencies"
   | "Build Artifacts"
   | "Tool Caches"
+  | "Developer Environments"
   | "Cleanup Queue"
   | "Cleanup History"
   | "Scan History"
@@ -143,6 +144,8 @@ export const useWorkspace = create<Workspace>((set, get) => ({
         conflict ||
         before.settings.depth !== config.settings.depth ||
         JSON.stringify(before.grants) !== JSON.stringify(config.grants) ||
+        JSON.stringify(before.environments) !==
+          JSON.stringify(config.environments) ||
         before.reapproval.join("\0") !== config.reapproval.join("\0") ||
         before.roots.join("\0") !== config.roots.join("\0") ||
         before.protected.join("\0") !== config.protected.join("\0") ||
@@ -225,7 +228,9 @@ export const useWorkspace = create<Workspace>((set, get) => ({
       if (update.phase === "completed") {
         const report = await api.snapshot(update.snapshot);
         if (!report) throw Error("Scan results are no longer available");
+        const inEnvironments = get().page === "Developer Environments";
         get().show(report);
+        if (inEnvironments) set({ page: "Developer Environments" });
         await refreshHistory();
       } else if (update.phase === "cancelled")
         set({

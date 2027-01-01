@@ -58,20 +58,30 @@ function Metric({
 function Ecosystems({ report }: { report: Summary | null }) {
   const navigate = useWorkspace((s) => s.navigate);
   const rows = useMemo(() => {
-    const totals = new Map<string, number>();
-    let other = report?.size.allocated ?? 0;
+    const totals = new Map<string, { allocated: number; apparent: number }>();
+    const other = { ...(report?.size ?? { allocated: 0, apparent: 0 }) };
+    const account = (name: string, size: typeof other) => {
+      const total = totals.get(name) ?? { allocated: 0, apparent: 0 };
+      total.allocated += size.allocated;
+      total.apparent += size.apparent;
+      totals.set(name, total);
+      other.allocated -= size.allocated;
+      other.apparent -= size.apparent;
+    };
     for (const p of report?.projects ?? []) {
       const name = p.ecosystems.length > 1 ? "Mixed" : p.ecosystems[0];
-      totals.set(name, (totals.get(name) ?? 0) + p.own.allocated);
-      other -= p.own.allocated;
+      account(name, p.own);
     }
-    if (other > 0) totals.set("Other", other);
-    return [...totals].sort((a, b) => b[1] - a[1]);
+    for (const item of report?.environments ?? []) {
+      if (item.size) account(item.location.ecosystem, item.size);
+    }
+    if (other.allocated > 0 || other.apparent > 0) totals.set("Other", other);
+    return [...totals].sort((a, b) => b[1].allocated - a[1].allocated);
   }, [report]);
   let start = 0;
   const segments = rows.map(([, n], i) => {
     const from = start;
-    start += (100 * n) / Math.max(1, report!.size.allocated);
+    start += (100 * n.allocated) / Math.max(1, report!.size.allocated);
     return colors[i % colors.length] + " " + from + "% " + start + "%";
   });
   return (
@@ -99,7 +109,13 @@ function Ecosystems({ report }: { report: Summary | null }) {
                 key={name}
                 onClick={() =>
                   navigate(
-                    name === "Other" ? "Storage Explorer" : "Projects",
+                    name === "Other"
+                      ? "Storage Explorer"
+                      : report.environments?.some(
+                            (item) => item.location.ecosystem === name,
+                          )
+                        ? "Developer Environments"
+                        : "Projects",
                     null,
                     null,
                     name === "Other" ? "" : name,
@@ -109,7 +125,7 @@ function Ecosystems({ report }: { report: Summary | null }) {
                 <i style={{ background: colors[i % colors.length] }} />
                 {name}
                 <span className="ml-auto">
-                  <Space size={{ allocated: n, apparent: n }} />
+                  <Space size={n} />
                 </span>
               </button>
             ))}
@@ -149,8 +165,14 @@ export function Dashboard() {
     [report],
   );
   const ecosystemCount = useMemo(
-    () => new Set(projects.flatMap((p) => p.ecosystems)).size,
-    [projects],
+    () =>
+      new Set([
+        ...projects.flatMap((p) => p.ecosystems),
+        ...(report?.environments ?? [])
+          .filter((i) => i.size)
+          .map((i) => i.location.ecosystem),
+      ]).size,
+    [projects, report],
   );
   return (
     <>
@@ -175,7 +197,12 @@ export function Dashboard() {
                   <Choose />
                 </>
               ) : (
-                <Choose primary />
+                <div className="flex gap-2 flex-wrap">
+                  <Choose primary />
+                  <Button onClick={() => navigate("Developer Environments")}>
+                    Discover tools
+                  </Button>
+                </div>
               )}
             </div>
           </div>

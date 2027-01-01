@@ -48,4 +48,12 @@ The move and restoration code compiles only in Rust unit tests. The harness crea
 
 Confirmation is bound to the recorded operation, evidence, policy and a single-use in-memory nonce. Restoration needs a separately selected receipt and fresh confirmation. The journal stores paths and metadata independently of scan retention. It never stores the nonce. A committed intention without a verified result requires manual review. Restart never repeats a move.
 
+## Phase 3A discovery boundary
+
+The explicit discovery command checks an allowlist of environment variables, known directories and a few fixed marker names. It can inspect metadata outside approved roots. It does not enumerate their contents, read configuration files or invoke tools. Directory probes reject symlink traversal. System and credential paths, application storage and excluded paths cannot be included.
+
+The renderer supplies a discovery ID and configuration generation. Rust resolves the latest observation in memory, requires an exact native folder choice and checks device, inode, mount and policy again in the settings transaction. Paths and grants from saved inventory provide historical evidence only. Replaced locations require rediscovery and approval. Removing a label under an approved parent preserves the parent scope.
+
+The regular scanner owns traversal, link accounting and depth limits. Inventory cannot enter a cleanup plan. Current selections also protect intersecting candidates in older reports. A directory match cannot prove tool ownership, safe regeneration or the absence of user data. See the [Phase 3A report](docs/phase-3a-report.md).
+
 The test backend uses descriptor-relative no-replace renames. The fixture owns the workspace and serializes its own writers. A directory lock cannot exclude external programs. Linux still resolves the source name at rename time, so replacement between validation and rename can move a different object. Post-move verification can detect some failures after the fact. Production execution remains disabled pending a separate review and owner approval. See the [Phase 2B report](docs/phase-2b-report.md).

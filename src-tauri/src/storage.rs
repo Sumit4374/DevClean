@@ -64,7 +64,7 @@ pub enum PolicyKind {
 
 pub enum ConfigChange {
     Approve(Vec<String>),
-    IncludeEnvironment(crate::environment::Location),
+    IncludeEnvironment(Box<crate::environment::Location>),
     RemoveEnvironment(String),
     RemoveRoot(String),
     Theme(Theme),
@@ -200,7 +200,7 @@ impl Store {
                     config.approve_root(&path)?;
                 }
             }
-            ConfigChange::IncludeEnvironment(location) => config.include_environment(location)?,
+            ConfigChange::IncludeEnvironment(location) => config.include_environment(*location)?,
             ConfigChange::RemoveEnvironment(id) => config.remove_environment(&id)?,
             ConfigChange::RemoveRoot(path) => {
                 if !config.roots.contains(&path) {
@@ -208,7 +208,9 @@ impl Store {
                 }
                 config.roots.retain(|p| p != &path);
                 config.grants.remove(&path);
-                config.environments.retain(|p,_| !Path::new(p).starts_with(&path));
+                config
+                    .environments
+                    .retain(|p, _| !Path::new(p).starts_with(&path));
             }
             ConfigChange::Theme(theme) => config.settings.theme = theme,
             ConfigChange::Units(units) => config.settings.units = units,

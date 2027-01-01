@@ -9,6 +9,8 @@
 - Phase 2B.1 — Fixture-only recovery prototype. Rust unit tests exercise same-filesystem quarantine, confirmation, restoration and SQLite v5 journaling.
 - Phase 2B.2 — Read-only desktop confirmation review and Cleanup History. Fixture controllers exercise progress, cancellation and restoration UI.
 - Phase 2B.3 — Production execution remains blocked. See the [readiness report](docs/phase-2b-report.md) for outstanding filesystem, authorization and durability checks. An independent safety review and explicit owner approval are required before enablement.
-- Phase 3 — Container APIs, local AI inventories, additional ecosystems, cache rules, incremental indexing, historical analytics, exports and validated community rules.
+- Phase 3A — Implemented. Explicit developer environment discovery, native approval, shared storage accounting and read-only inventory for Node.js, Python, JVM, Rust, Go and mobile tools. See the [Phase 3A report](docs/phase-3a-report.md).
+- Phase 3B — Planned. Evaluate opt-in, read-only Docker and Podman inventory with clear permission boundaries and shared-layer accounting.
+- Later milestones — Local AI model inventory, additional ecosystems, incremental indexing, historical analytics, exports and validated community rules.
 - Phase 4 — Signed Linux packages, broader distribution testing and reproducible benchmarks.
 - Phase 5 — Evaluate macOS, Windows, a CLI, scheduled scans, rule registry, duplicate analysis and restoration workflows.

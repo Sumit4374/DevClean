@@ -494,7 +494,87 @@ pub fn scan(
             summary.size += nodes[id].size;
         }
     }
-    classify(&mut summary, &mut nodes, &markers, &evidence, control)?;
+    let mut inventory = config
+        .environments
+        .iter()
+        .map(|(path, selection)| {
+            (
+                path.as_str(),
+                crate::environment::Inventory {
+                    location: selection.location.clone(),
+                    associated_project: None,
+                    grant: selection.grant.clone(),
+                    node_id: None,
+                    size: None,
+                    evidence: Evidence::default(),
+                    risk: selection.location.risk,
+                    warning: Some(
+                        "Location was outside the observed tree. Check depth and exclusions."
+                            .into(),
+                    ),
+                },
+            )
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let mut environment_nodes = HashSet::new();
+    for node in &nodes {
+        if let Some(item) = inventory.get_mut(node.path.as_str()) {
+            environment_nodes.insert(node.id);
+            let root = root_ids[node.id];
+            let identity = identities[node.id];
+            let relative = Path::new(&node.path)
+                .strip_prefix(&config.roots[root])
+                .unwrap();
+            let matches = if relative.as_os_str().is_empty() {
+                item.grant.matches(&reader.roots[root])
+            } else {
+                crate::identity::open_relative(&reader.roots[root], relative.to_str().unwrap())
+                    .is_ok_and(|fd| item.grant.matches(&fd))
+            };
+            if !matches
+                || identity.device != item.grant.device
+                || identity.inode != item.grant.inode
+                || changed_roots[root]
+            {
+                item.warning =
+                    Some("Location changed. Renew approval before scanning again.".into());
+                item.evidence.incomplete = true;
+                continue;
+            }
+            item.node_id = Some(node.id);
+            item.size = Some(node.size);
+            item.evidence = evidence[node.id];
+            item.evidence.incomplete = node.partial;
+            item.warning = node
+                .partial
+                .then(|| "Partial observation. Some entries were skipped.".into());
+        }
+    }
+    summary.environments = inventory.into_values().collect();
+    classify(
+        &mut summary,
+        &mut nodes,
+        &markers,
+        &evidence,
+        &environment_nodes,
+        control,
+    )?;
+    // Only associate a verified in-project virtualenv with its immediate
+    // Python project. A shared store's location alone never establishes use.
+    for item in &mut summary.environments {
+        if let Some(id) = item.node_id
+            && item.location.tool == "Python virtual environment"
+            && matches!(nodes[id].name.as_str(), ".venv" | "venv")
+            && markers[id].contains_key("pyvenv.cfg")
+            && let Some(parent) = nodes[id].parent
+            && let Some(project) = summary
+                .projects
+                .iter()
+                .find(|p| p.id == parent && p.ecosystems.iter().any(|name| name == "Python"))
+        {
+            item.associated_project = Some(project.path.clone());
+        }
+    }
     for (index, c) in summary.candidates.iter_mut().enumerate() {
         if index % 256 == 0 {
             control.checkpoint(false)?
@@ -545,10 +625,22 @@ fn classify(
     nodes: &mut [Node],
     markers: &[MarkerSet],
     evidence: &[Evidence],
+    environments: &HashSet<usize>,
     control: &Control,
 ) -> Result<(), String> {
     let mut projects = std::collections::HashMap::<usize, usize>::new();
     let mut suppressed = vec![false; nodes.len()];
+    let mut in_environment = vec![false; nodes.len()];
+    let mut contains_environment = HashSet::new();
+    for &id in environments {
+        let mut parent = nodes[id].parent;
+        while let Some(index) = parent {
+            if !contains_environment.insert(index) {
+                break;
+            }
+            parent = nodes[index].parent;
+        }
+    }
 
     let mut largest = Vec::new();
     for id in 0..nodes.len() {
@@ -558,10 +650,20 @@ fn classify(
         let parent = nodes[id].parent;
         let inherited = parent.and_then(|p| nodes[p].project);
         let node = &mut nodes[id];
+        in_environment[id] =
+            environments.contains(&id) || parent.is_some_and(|p| in_environment[p]);
+        if in_environment[id] {
+            // Inventory and project ownership partition the same traversal.
+            // Keep these nodes in the explorer and out of project candidates.
+            suppressed[id] = true;
+            continue;
+        }
         node.project = inherited;
         suppressed[id] = parent.is_some_and(|p| suppressed[p]) || policy::sensitive(&node.name);
         if !suppressed[id] && node.directory {
-            if let Some(project_id) = inherited {
+            if let Some(project_id) = inherited
+                && !contains_environment.contains(&id)
+            {
                 let project = &mut summary.projects[projects[&project_id]];
                 if let Some(mut candidate) =
                     detection::candidate(node, project, &markers[id], &markers[project_id])

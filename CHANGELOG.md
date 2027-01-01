@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — Phase 3A
+
+- Added Developer Environments with explicit discovery, native folder approval, search, category and ecosystem filters, scan-based totals and restoration guidance.
+- Added global cache, store, environment, toolchain, SDK and emulator location rules. The [detection guide](docs/detection.md) lists the supported layouts and overrides.
+- Integrated inventory with existing scan history and storage accounting. Nested selections reuse the parent traversal. Environment storage stays outside cleanup estimates.
+- Added isolated discovery, approval, persistence, accounting and interface tests. See the [Phase 3A report](docs/phase-3a-report.md).
+
 ## Unreleased — Phase 2B
 
 - Added a Rust unit-test prototype for confirmed, recoverable moves of synthetic Cargo targets and explicit restoration.

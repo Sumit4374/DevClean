@@ -10,6 +10,14 @@ export interface Config {
   generation: number;
   reapproval: string[];
   grants?: Record<string, { generation: number }>;
+  environments?: Record<
+    string,
+    {
+      location: EnvironmentLocation;
+      addedRoot: boolean;
+      grant: { generation: number };
+    }
+  >;
   settings: Settings;
   roots: string[];
   protected: string[];
@@ -18,6 +26,43 @@ export interface Config {
 export interface Size {
   allocated: number;
   apparent: number;
+}
+export interface EnvironmentLocation {
+  id: string;
+  path: string;
+  ecosystem: string;
+  tool: string;
+  category:
+    | "Cache"
+    | "Store"
+    | "Environment"
+    | "Toolchain"
+    | "Browser"
+    | "Sdk"
+    | "Emulator"
+    | "Distribution";
+  risk: Candidate["risk"];
+  confidence: string;
+  evidence: string;
+  purpose: string;
+  guidance: string;
+  limitation: string;
+  shared: boolean;
+  blocked: string | null;
+}
+export interface Discovery {
+  locations: EnvironmentLocation[];
+  warnings: string[];
+}
+export interface Inventory {
+  location: EnvironmentLocation;
+  associatedProject?: string;
+  nodeId: number | null;
+  size: Size | null;
+  evidence: Candidate["evidence"];
+  risk: Candidate["risk"];
+  warning: string | null;
+  grant: { generation: number };
 }
 export type Category = "Dependencies" | "Build" | "Environment" | "Cache";
 export interface Entry {
@@ -207,6 +252,7 @@ export interface CleanupOperation {
   restores?: RestoreOperation[];
 }
 export interface Summary {
+  environments?: Inventory[];
   planEligible?: Size;
   artifacts: ArtifactStorage;
   id: number;

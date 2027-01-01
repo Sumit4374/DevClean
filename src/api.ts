@@ -2,6 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   Config,
+  Discovery,
   Settings,
   Summary,
   History,
@@ -36,6 +37,11 @@ export const api = {
   ) => call<Config>("settings", { generation, value }),
   choose: (generation: number) =>
     call<Config>("choose_folders", { generation }),
+  discoverEnvironments: () => call<Discovery>("discover_environments"),
+  chooseEnvironment: (generation: number, id: string) =>
+    call<Config>("choose_environment", { generation, id }),
+  removeEnvironment: (generation: number, id: string) =>
+    call<Config>("remove_environment", { generation, id }),
   remove: (generation: number, path: string) =>
     call<Config>("remove_folder", { generation, path }),
   policy: (
