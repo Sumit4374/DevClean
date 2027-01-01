@@ -1,0 +1,67 @@
+name: Linux release candidates
+
+on:
+  push:
+    tags:
+      - "v*-alpha.*"
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  packages:
+    needs: checks
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: 3
+      APPIMAGE_EXTRACT_AND_RUN: "1"
+      MAX_GLIBC: "2.35"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "26.15.1"
+          cache: pnpm
+      - name: Verify the tag and application versions
+        run: |
+          cargo metadata --manifest-path src-tauri/Cargo.toml --locked --format-version 1 --no-deps > "$RUNNER_TEMP/cargo.json"
+          node <<'JS'
+          const tag = process.env.GITHUB_REF_NAME;
+          const metadata = require(process.env.RUNNER_TEMP + "/cargo.json");
+          const versions = {
+            "package.json": require("./package.json").version,
+            "tauri.conf.json": require("./src-tauri/tauri.conf.json").version,
+            "Cargo.toml": metadata.packages.find(pkg => pkg.name === "devclean").version
+          };
+          for (const [file, version] of Object.entries(versions)) {
+            if (tag !== "v" + version) throw new Error(file + " does not match the tag");
+          }
+          JS
+      - name: Install Linux packaging prerequisites on the runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev desktop-file-utils file patchelf binutils
+      - run: pnpm install --frozen-lockfile
+      - name: Build unsigned x86-64 candidates
+        run: |
+          getconf GNU_LIBC_VERSION
+          pnpm tauri build --ci --no-sign --bundles deb,appimage
+          git diff --exit-code -- pnpm-lock.yaml src-tauri/Cargo.lock
+      - name: Check Debian ordering, package contents and SHA-256 digests
+        run: bash packaging/prepare-linux.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: devclean-${{ github.ref_name }}-linux-x86_64
+          path: |
+            src-tauri/target/release/candidates/*.deb
+            src-tauri/target/release/candidates/*.AppImage
+            src-tauri/target/release/candidates/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7

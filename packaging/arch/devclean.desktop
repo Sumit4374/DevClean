@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=DevClean
+Comment=Analyze developer storage and validate read-only cleanup previews
+Exec=devclean
+Icon=devclean
+StartupWMClass=devclean
+Categories=Development;
+Terminal=false

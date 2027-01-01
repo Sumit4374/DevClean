@@ -1,0 +1,78 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type {
+  Config,
+  Settings,
+  Summary,
+  History,
+  Entry,
+  ScanUpdate,
+  DirectoryPage,
+  PageRequest,
+  PlanProgress,
+  PlanStatus,
+  PlanView,
+  CleanupOperation,
+} from "./model";
+
+function call<T>(name: string, args?: Record<string, unknown>) {
+  if (!isTauri())
+    return Promise.reject(
+      "Open DevClean in the desktop app to access your folders.",
+    );
+  return invoke<T>(name, args);
+}
+export const api = {
+  config: () => call<Config>("configuration"),
+  settings: (
+    generation: number,
+    value:
+      | { kind: "theme"; theme: Settings["theme"] }
+      | { kind: "units"; units: Settings["units"] }
+      | ({ kind: "scan" } & Pick<
+          Settings,
+          "depth" | "concurrency" | "retention" | "exclusions"
+        >),
+  ) => call<Config>("settings", { generation, value }),
+  choose: (generation: number) =>
+    call<Config>("choose_folders", { generation }),
+  remove: (generation: number, path: string) =>
+    call<Config>("remove_folder", { generation, path }),
+  policy: (
+    generation: number,
+    scan: number,
+    id: number,
+    policy: "protected" | "excluded",
+    enabled: boolean,
+  ) =>
+    call<Config>("project_policy", { generation, scan, id, policy, enabled }),
+  removePolicy: (generation: number, policy: string, path: string) =>
+    call<Config>("remove_policy", { generation, policy, path }),
+  scan: () => call<ScanUpdate>("start_scan"),
+  status: () => call<ScanUpdate | null>("scan_status"),
+  pause: (session: string, paused: boolean) =>
+    call<ScanUpdate>("pause_scan", { session, paused }),
+  cancel: (session: string) => call<ScanUpdate>("cancel_scan", { session }),
+  snapshot: (scan: number | null) => call<Summary | null>("snapshot", { scan }),
+  history: () => call<History[]>("history"),
+  cleanupHistory: () => call<CleanupOperation[]>("cleanup_history"),
+  children: (scan: number, parent: number | null, request: PageRequest = {}) =>
+    call<DirectoryPage>("children", { scan, parent, request }),
+  ancestors: (scan: number, id: number) =>
+    call<Entry[]>("ancestors", { scan, id }),
+  search: (scan: number, query: string) =>
+    call<Entry[]>("search_nodes", { scan, query }),
+  open: (scan: number, id: number) => call<void>("open_folder", { scan, id }),
+  createPlan: (scanId: number, candidateIds: number[]) =>
+    call<PlanView>("create_cleanup_plan", {
+      request: { scanId, candidateIds },
+    }),
+  getPlan: (id: string) => call<PlanView>("get_cleanup_plan", { id }),
+  planStatus: (id: string) =>
+    call<Pick<PlanView, "status" | "reason">>("cleanup_plan_status", { id }),
+  cancelPlan: (id: string) => call<PlanStatus>("cancel_cleanup_plan", { id }),
+  planProgress: (update: (value: PlanProgress) => void) =>
+    listen<PlanProgress>("cleanup-plan-progress", (e) => update(e.payload)),
+  progress: (onScanUpdate: (value: ScanUpdate) => void) =>
+    listen<ScanUpdate>("scan-progress", (e) => onScanUpdate(e.payload)),
+};

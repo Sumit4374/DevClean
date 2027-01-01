@@ -1,0 +1,31 @@
+# Build from the DevClean checkout with makepkg in packaging/arch.
+pkgname=devclean
+pkgver=0.1.0alpha1
+pkgrel=1
+pkgdesc='Read-only developer storage analyzer and cleanup preview'
+arch=('x86_64')
+license=('MIT')
+depends=('gtk3' 'webkit2gtk-4.1' 'libsoup3' 'xdg-desktop-portal')
+makedepends=('rust' 'nodejs' 'pnpm' 'pkgconf')
+optdepends=('xdg-desktop-portal-kde: native folder picker on Plasma'
+            'xdg-desktop-portal-gtk: native folder picker on GTK desktops')
+# GCC LTO objects from bundled SQLite cannot be linked by rustc's lld.
+options=('!debug' '!strip' '!lto')
+
+build() {
+  cd "$startdir/../.."
+  local version
+  version=$(node -p "require('./package.json').version")
+  [[ "${version//[-.]/}" == "${pkgver//./}" ]] || return 1
+  pnpm install --frozen-lockfile
+  pnpm tauri build --ci --no-bundle --no-sign
+}
+
+package() {
+  cd "$startdir/../.."
+  install -Dm755 src-tauri/target/release/devclean "$pkgdir/usr/bin/devclean"
+  install -Dm644 src-tauri/icons/icon.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/devclean.png"
+  install -Dm644 packaging/arch/devclean.desktop "$pkgdir/usr/share/applications/devclean.desktop"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 node_modules/@fontsource-variable/inter/LICENSE "$pkgdir/usr/share/licenses/$pkgname/Inter-OFL.txt"
+}

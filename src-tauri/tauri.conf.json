@@ -1,0 +1,53 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "DevClean",
+  "version": "0.1.0-alpha.1",
+  "identifier": "org.devclean.desktop",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "DevClean",
+        "width": 1320,
+        "height": 860,
+        "minWidth": 920,
+        "minHeight": 620
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'",
+      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost ws://127.0.0.1:1420",
+      "capabilities": ["main"]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "category": "DeveloperTool",
+    "license": "MIT",
+    "licenseFile": "../LICENSE",
+    "shortDescription": "Read-only developer storage analyzer",
+    "longDescription": "Inspect local development folders, find build artifacts and dependencies, and validate read-only cleanup previews.",
+    "linux": {
+      "deb": {
+        "depends": ["xdg-desktop-portal"],
+        "files": {
+          "/usr/share/doc/dev-clean/copyright": "../LICENSE",
+          "/usr/share/doc/dev-clean/Inter-OFL.txt": "../node_modules/@fontsource-variable/inter/LICENSE"
+        }
+      },
+      "appimage": {
+        "files": {
+          "/usr/share/doc/devclean/LICENSE": "../LICENSE",
+          "/usr/share/doc/devclean/Inter-OFL.txt": "../node_modules/@fontsource-variable/inter/LICENSE"
+        }
+      }
+    },
+    "targets": ["appimage", "deb"],
+    "icon": ["icons/icon.png"]
+  }
+}

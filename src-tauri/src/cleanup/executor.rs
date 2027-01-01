@@ -1,0 +1,647 @@
+//! This module is compiled only into unit tests. It can own a newly created
+//! fixture, but cannot accept paths, renderer events or an existing database.
+use super::{
+    CleanupConfirmation, CleanupOperation, CleanupOperationItem, CleanupOperationStatus as Status,
+    CleanupPlanStatus, ItemExecutionStatus as Item, LIFETIME, MAX_ENTRIES,
+    OperationFailure as Failure, OperationStorage, PlanRequest, PlanView, Planner,
+    RestoreOperation, ValidationResult, now, plan_id,
+    recovery::{self, Scope},
+    validate::Inspection,
+};
+use crate::{
+    model::{Config, Risk},
+    policy::Policy,
+    scanner,
+    storage::{ConfigChange, Store},
+};
+use sha2::{Digest, Sha256};
+use std::{
+    path::Path,
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
+};
+
+type Result<T> = std::result::Result<T, String>;
+
+struct Pending {
+    confirmation: CleanupConfirmation,
+    expires: Instant,
+    restore: Option<usize>,
+}
+
+#[derive(Default)]
+pub(super) struct Engine {
+    // A single, non-reentrant lease covers scanning, planning, settings and moves.
+    gate: Mutex<()>,
+    pending: Mutex<Option<Pending>>,
+    active: Mutex<Option<String>>,
+    cancelled: AtomicBool,
+    planner: Planner,
+}
+
+pub(super) struct Fixture {
+    pub scope: Scope,
+    pub db: Mutex<Store>,
+    engine: Engine,
+}
+
+fn digest(op: &CleanupOperation) -> Result<[u8; 32]> {
+    Ok(Sha256::digest(serde_json::to_vec(op).map_err(|e| e.to_string())?).into())
+}
+
+impl Fixture {
+    pub fn new() -> Result<Self> {
+        let scope = Scope::new()?;
+        let mut db = Store::open(&scope.database())?;
+        db.update_config(
+            0,
+            ConfigChange::Approve(vec![scope.root.display().to_string()]),
+        )?;
+        Ok(Self {
+            scope,
+            db: Mutex::new(db),
+            engine: Engine::default(),
+        })
+    }
+
+    pub fn restart(&mut self) -> Result<()> {
+        let mut db = Store::open(&self.scope.database())?;
+        db.reconcile()?;
+        self.db = Mutex::new(db);
+        self.engine = Engine::default();
+        Ok(())
+    }
+
+    fn lease(&self) -> Result<MutexGuard<'_, ()>> {
+        self.engine
+            .gate
+            .try_lock()
+            .map_err(|_| "Fixture operation already active".into())
+    }
+
+    pub fn change(&self, change: ConfigChange) -> Result<Config> {
+        let _lease = self.lease()?;
+        let mut db = self.db.lock().unwrap();
+        let generation = db.config()?.generation;
+        db.update_config(generation, change)
+    }
+
+    pub fn scan(&self) -> Result<i64> {
+        let _lease = self.lease()?;
+        let mut db = self.db.lock().unwrap();
+        let config = db.config()?;
+        if config.roots != [self.scope.root.display().to_string()] {
+            return Err("Only the original fixture can be scanned".into());
+        }
+        let report = scanner::scan(&config, &scanner::Control::default(), |_| {})?;
+        Ok(db.save_scan(report)?.id)
+    }
+
+    pub fn plan(&self, scan_id: i64, candidate_ids: Vec<usize>) -> Result<PlanView> {
+        let _lease = self.lease()?;
+        self.engine.planner.create(
+            &self.db,
+            PlanRequest {
+                scan_id,
+                candidate_ids,
+            },
+            |_| {},
+        )
+    }
+
+    pub fn cancel_plan(&self, id: &str) -> Result<()> {
+        let _lease = self.lease()?;
+        self.engine.planner.cancel(&self.db, id)?;
+        Ok(())
+    }
+
+    pub fn expire_plan(&self, id: &str) {
+        let mut plans = self.engine.planner.plans.lock().unwrap();
+        plans.iter_mut().find(|r| r.plan.id == id).unwrap().deadline = Instant::now();
+    }
+
+    fn persist(&self, op: &CleanupOperation) -> Result<()> {
+        self.db.lock().unwrap().record(op)
+    }
+
+    fn issue(&self, op: &CleanupOperation, restore: Option<usize>) -> Result<CleanupConfirmation> {
+        let mut nonce = [0; 32];
+        if rustix::rand::getrandom(&mut nonce, rustix::rand::GetRandomFlags::empty())
+            .map_err(|e| e.to_string())?
+            != nonce.len()
+        {
+            return Err("Incomplete confirmation nonce".into());
+        }
+        let confirmation = CleanupConfirmation {
+            operation_id: op.id.clone(),
+            digest: digest(op)?,
+            nonce,
+        };
+        *self.engine.pending.lock().unwrap() = Some(Pending {
+            confirmation: CleanupConfirmation {
+                operation_id: op.id.clone(),
+                digest: confirmation.digest,
+                nonce,
+            },
+            expires: Instant::now() + LIFETIME,
+            restore,
+        });
+        Ok(confirmation)
+    }
+
+    pub fn prepare(
+        &self,
+        plan_id: &str,
+    ) -> Result<(CleanupOperation, Option<CleanupConfirmation>)> {
+        let _lease = self.lease()?;
+        if self.engine.pending.lock().unwrap().is_some() {
+            return Err("A confirmation is pending".into());
+        }
+        let view = self.engine.planner.get(&self.db, plan_id)?;
+        if !matches!(
+            view.status,
+            CleanupPlanStatus::Ready | CleanupPlanStatus::Rejected
+        ) {
+            return Err("The plan is no longer current".into());
+        }
+        let plan = view.plan;
+        let id = format!("cleanup-{}", super::plan_id());
+        let summary = self
+            .db
+            .lock()
+            .unwrap()
+            .summary(Some(plan.scan_id))?
+            .ok_or("Missing scan")?;
+        let mut op = CleanupOperation {
+            id,
+            plan_id: plan.id,
+            scan_id: plan.scan_id,
+            candidate_ids: plan.candidate_ids,
+            policy_revision: plan.policy_revision,
+            created_at: now(),
+            completed_at: None,
+            status: Status::Created,
+            storage: OperationStorage::default(),
+            warnings: vec![
+                "Fixture quarantine retains disk space.".into(),
+                "Recovery requires an unchanged object and a vacant original path.".into(),
+            ],
+            items: vec![],
+            restores: vec![],
+        };
+        for item in plan.items {
+            let (evidence, failure) = match item.result {
+                ValidationResult::Rejected { failure, .. } => {
+                    (None, Some(Failure::Validation(failure)))
+                }
+                ValidationResult::Validated { evidence } => {
+                    let supported =
+                        evidence.project.rule == "cargo.target" && item.risk == Some(Risk::Low);
+                    (Some(evidence), (!supported).then_some(Failure::Unsupported))
+                }
+            };
+            let candidate = summary
+                .candidates
+                .iter()
+                .find(|c| c.id == item.candidate_id);
+            let eligible = failure.is_none();
+            let mut estimate = item.estimate;
+            if let Some(candidate) = candidate {
+                estimate.observed = candidate.size;
+            }
+            op.storage.observed += estimate.observed;
+            if eligible {
+                op.storage.estimated_recoverable += item.estimate.recoverable;
+            }
+            op.items.push(CleanupOperationItem {
+                candidate_id: item.candidate_id,
+                path: item.path,
+                risk: item.risk,
+                observed_at: item.observed_at,
+                project: candidate.and_then(|c| c.classification.as_ref().map(|p| p.path.clone())),
+                destination: eligible.then(|| self.scope.destination(&op.id, item.candidate_id)),
+                estimate,
+                evidence,
+                warnings: item.warnings,
+                status: if eligible {
+                    Item::Pending
+                } else {
+                    Item::Rejected
+                },
+                failure,
+                recovery: None,
+            });
+        }
+        self.persist(&op)?;
+        for index in 0..op.items.len() {
+            if op.items[index].status != Item::Pending {
+                continue;
+            }
+            if let Err(error) = self.validate(&op, index, false) {
+                op.items[index].status = Item::Rejected;
+                op.items[index].failure = Some(error);
+            }
+            op.items[index].observed_at = now();
+        }
+        if op.items.iter().any(|item| item.status == Item::Rejected) {
+            op.status = Status::Failed;
+            op.storage.estimated_recoverable = Default::default();
+            op.completed_at = Some(now());
+            for item in &mut op.items {
+                if item.status == Item::Pending {
+                    item.status = Item::Cancelled;
+                }
+            }
+            self.persist(&op)?;
+            return Ok((op, None));
+        }
+        op.status = Status::AwaitingConfirmation;
+        self.persist(&op)?;
+        let confirmation = self.issue(&op, None)?;
+        Ok((op, Some(confirmation)))
+    }
+
+    pub fn prepare_restore(
+        &self,
+        id: &str,
+        candidate_id: usize,
+    ) -> Result<(CleanupOperation, CleanupConfirmation)> {
+        let _lease = self.lease()?;
+        if self.engine.pending.lock().unwrap().is_some() {
+            return Err("A confirmation is pending".into());
+        }
+        let db = self.db.lock().unwrap();
+        let mut op = db.operation(id)?;
+        if !matches!(op.status, Status::Completed | Status::PartiallyCompleted) {
+            return Err("Operation requires review".into());
+        }
+        let item = op
+            .items
+            .iter()
+            .find(|i| i.candidate_id == candidate_id && i.status == Item::Moved)
+            .ok_or("Select an available recovery record")?;
+        let receipt = item.recovery.as_ref().ok_or("Missing recovery record")?;
+        op.restores.push(RestoreOperation {
+            id: format!("restore-{}", plan_id()),
+            operation_id: op.id.clone(),
+            candidate_id,
+            original_path: item.path.clone().ok_or("Missing original path")?,
+            recovery_path: receipt.path.clone(),
+            policy_revision: db.policy_revision()?,
+            created_at: now(),
+            completed_at: None,
+            status: Item::Pending,
+            failure: None,
+        });
+        drop(db);
+        self.persist(&op)?;
+        let confirmation = self.issue(&op, Some(candidate_id))?;
+        Ok((op, confirmation))
+    }
+
+    pub fn cancel(&self, id: &str) -> Result<()> {
+        let active = self.engine.active.lock().unwrap();
+        if active.as_deref() == Some(id) {
+            self.engine.cancelled.store(true, Ordering::Release);
+            let mut db = self.db.lock().unwrap();
+            let mut op = db.operation(id)?;
+            if op.completed_at.is_none() {
+                op.status = Status::Cancelling;
+                db.record(&op)?;
+            }
+            return Ok(());
+        }
+        drop(active);
+        let _lease = self.lease()?;
+        let mut pending = self.engine.pending.lock().unwrap();
+        if pending
+            .as_ref()
+            .is_none_or(|p| p.confirmation.operation_id != id)
+        {
+            return Err("No matching operation".into());
+        }
+        let mut op = self.db.lock().unwrap().operation(id)?;
+        if pending.take().unwrap().restore.is_some() {
+            let restore = op.restores.last_mut().unwrap();
+            restore.status = Item::Cancelled;
+            restore.completed_at = Some(now());
+        } else {
+            finish(&mut op);
+        }
+        self.persist(&op)
+    }
+
+    pub fn execute(
+        &self,
+        confirmation: CleanupConfirmation,
+        progress: impl Fn(&CleanupOperation),
+    ) -> Result<CleanupOperation> {
+        let _lease = self.lease()?;
+        let mut pending = self.engine.pending.lock().unwrap();
+        let expected = pending.as_ref().ok_or("No pending confirmation")?;
+        if expected.confirmation != confirmation {
+            return Err("Invalid confirmation".into());
+        }
+        let expected = pending.take().unwrap();
+        drop(pending);
+        let mut op = self
+            .db
+            .lock()
+            .unwrap()
+            .operation(&confirmation.operation_id)?;
+        if digest(&op)? != confirmation.digest || Instant::now() >= expected.expires {
+            op.status = Status::RequiresReview;
+            op.warnings
+                .push("The confirmation is no longer valid.".into());
+            op.completed_at.get_or_insert_with(now);
+            if expected.restore.is_some() {
+                let attempt = op.restores.last_mut().ok_or("Missing restoration record")?;
+                attempt.status = Item::Failed;
+                attempt.failure = Some(Failure::StalePlan);
+                attempt.completed_at = Some(now());
+            }
+            self.persist(&op)?;
+            return Err("Confirmation is stale. Manual review required.".into());
+        }
+        self.engine.cancelled.store(false, Ordering::Release);
+        *self.engine.active.lock().unwrap() = Some(op.id.clone());
+        let result = self.run(&mut op, expected.restore, &progress);
+        *self.engine.active.lock().unwrap() = None;
+        if let Err(error) = result {
+            // A failed result commit leaves only the intent on disk. Reconcile
+            // before exposing more work, and never retry the filesystem call.
+            self.db.lock().unwrap().reconcile()?;
+            return Err(error);
+        }
+        Ok(op)
+    }
+
+    fn run(
+        &self,
+        op: &mut CleanupOperation,
+        restore: Option<usize>,
+        progress: &impl Fn(&CleanupOperation),
+    ) -> Result<()> {
+        let restoring = restore.is_some();
+        if !restoring {
+            op.storage.free_before = self.scope.available();
+            op.status = Status::Validating;
+        }
+        for index in 0..op.items.len() {
+            if restore.is_some_and(|id| id != op.items[index].candidate_id) {
+                continue;
+            }
+            if self.engine.cancelled.load(Ordering::Acquire) {
+                break;
+            }
+            if restoring {
+                op.restores.last_mut().unwrap().status = Item::Validating;
+            } else {
+                op.items[index].status = Item::Validating;
+                op.status = Status::Validating;
+            }
+            self.persist(op)?;
+            progress(op);
+            if self.engine.cancelled.load(Ordering::Acquire) {
+                break;
+            }
+            let result = self.validate(op, index, restoring);
+            if let Err(error) = result {
+                if self.engine.cancelled.load(Ordering::Acquire) {
+                    break;
+                }
+                failed(op, index, restoring, error, false);
+                break;
+            }
+            if !restoring {
+                op.items[index].observed_at = now();
+            }
+            if restoring {
+                op.restores.last_mut().unwrap().status = Item::IntentRecorded;
+            } else {
+                op.items[index].status = Item::IntentRecorded;
+                op.status = Status::Executing;
+            }
+            self.persist(op)?;
+            progress(op);
+            if self.engine.cancelled.load(Ordering::Acquire) {
+                if !restoring {
+                    op.items[index].status = Item::Cancelled;
+                }
+                break;
+            }
+            // Recheck after the durable write. Only the private fixture can
+            // supply endpoints. A competing external writer is unsupported.
+            let (checked, config) = match self.validate(op, index, restoring) {
+                Ok(pair) => pair,
+                Err(error) => {
+                    if self.engine.cancelled.load(Ordering::Acquire) {
+                        if !restoring {
+                            op.items[index].status = Item::Cancelled;
+                        }
+                        break;
+                    }
+                    failed(op, index, restoring, error, false);
+                    break;
+                }
+            };
+            if !restoring {
+                op.items[index].observed_at = now();
+            }
+            if self.engine.cancelled.load(Ordering::Acquire) {
+                if !restoring {
+                    op.items[index].status = Item::Cancelled;
+                }
+                break;
+            }
+            if let Err(error) = checked.move_one(restoring) {
+                let uncertain = matches!(error, Failure::Filesystem(_));
+                failed(op, index, restoring, error, uncertain);
+                break;
+            }
+            let item = &mut op.items[index];
+            let evidence = item.evidence.as_ref().unwrap();
+            let identity = match checked.verify_move(&config, evidence, restoring) {
+                Ok(identity) => identity,
+                Err(error) => {
+                    failed(op, index, restoring, error, true);
+                    break;
+                }
+            };
+            if restoring {
+                item.status = Item::Restored;
+                item.recovery.as_mut().unwrap().restored_at = Some(now());
+                op.storage.retained = op.storage.retained.minus(evidence.size);
+                op.restores.last_mut().unwrap().status = Item::Restored;
+            } else {
+                item.status = Item::Moved;
+                item.recovery = Some(recovery::receipt(
+                    item.destination.clone().unwrap(),
+                    identity,
+                ));
+                op.storage.moved += evidence.size;
+                op.storage.retained += evidence.size;
+            }
+            self.persist(op)?;
+            progress(op);
+        }
+        if restoring {
+            let attempt = op.restores.last_mut().unwrap();
+            if matches!(
+                attempt.status,
+                Item::Pending | Item::Validating | Item::IntentRecorded
+            ) {
+                attempt.status = Item::Cancelled;
+            }
+            attempt.completed_at = Some(now());
+        } else {
+            op.storage.free_after = self.scope.available();
+            finish(op);
+        }
+        self.persist(op)?;
+        progress(op);
+        Ok(())
+    }
+
+    fn validate(
+        &self,
+        op: &CleanupOperation,
+        index: usize,
+        restoring: bool,
+    ) -> std::result::Result<(recovery::Endpoints, Config), Failure> {
+        let item = &op.items[index];
+        let evidence = item.evidence.as_ref().ok_or(Failure::Unsupported)?;
+        let original = item.path.as_deref().ok_or(Failure::OutsideFixture)?;
+        if item.risk != Some(Risk::Low)
+            || Path::new(original) != self.scope.root.join(&evidence.identity.relative)
+            || item.destination.as_deref()
+                != Some(&self.scope.destination(&op.id, item.candidate_id))
+        {
+            return Err(Failure::OutsideFixture);
+        }
+        let mut current = None;
+        let config = if restoring {
+            let db = self.db.lock().unwrap();
+            let attempt = op.restores.last().ok_or(Failure::StalePlan)?;
+            if db.policy_revision().map_err(Failure::Filesystem)? != attempt.policy_revision {
+                return Err(Failure::PolicyChanged);
+            }
+            db.config().map_err(Failure::Filesystem)?
+        } else {
+            let view = self
+                .engine
+                .planner
+                .get(&self.db, &op.plan_id)
+                .map_err(|_| Failure::StalePlan)?;
+            if view.status != CleanupPlanStatus::Ready
+                || view.plan.scan_id != op.scan_id
+                || view.plan.candidate_ids != op.candidate_ids
+                || view.plan.policy_revision != op.policy_revision
+            {
+                return Err(Failure::StalePlan);
+            }
+            let (revision, config, summary) = self
+                .db
+                .lock()
+                .unwrap()
+                .plan_source(op.scan_id)
+                .map_err(|_| Failure::StalePlan)?;
+            if revision != op.policy_revision {
+                return Err(Failure::PolicyChanged);
+            }
+            current = summary
+                .candidates
+                .into_iter()
+                .find(|c| c.id == item.candidate_id);
+            config
+        };
+        let mut inspection = Inspection {
+            policy: Policy::new(&config).map_err(|_| Failure::PolicyChanged)?,
+            config: &config,
+            cancelled: &self.engine.cancelled,
+            remaining: MAX_ENTRIES,
+        };
+        if restoring {
+            inspection
+                .project_context(&evidence.project, Path::new(original), &evidence.identity)
+                .map_err(Failure::Validation)?;
+            let receipt = item.recovery.as_ref().ok_or(Failure::IdentityChanged)?;
+            if receipt.restored_at.is_some() || Some(&receipt.path) != item.destination.as_ref() {
+                return Err(Failure::IdentityChanged);
+            }
+        } else {
+            let candidate = current.as_ref().ok_or(Failure::StalePlan)?;
+            if candidate.path != original
+                || candidate.risk != Risk::Low
+                || candidate.rule != "cargo.target"
+            {
+                return Err(Failure::Unsupported);
+            }
+            let fresh = inspection
+                .validate(candidate)
+                .map_err(Failure::Validation)?;
+            if fresh.fingerprint != evidence.fingerprint
+                || fresh.project != evidence.project
+                || fresh.identity.object != evidence.identity.object
+                || fresh.identity.grant != evidence.identity.grant
+            {
+                return Err(Failure::IdentityChanged);
+            }
+        }
+        let endpoints = self
+            .scope
+            .endpoints(&config, evidence, &op.id, item.candidate_id)?;
+        endpoints.verify(&mut inspection, evidence, item.recovery.as_ref())?;
+        Ok((endpoints, config))
+    }
+}
+
+fn failed(
+    op: &mut CleanupOperation,
+    index: usize,
+    restoring: bool,
+    error: Failure,
+    uncertain: bool,
+) {
+    let status = if uncertain {
+        Item::Uncertain
+    } else {
+        Item::Failed
+    };
+    if restoring {
+        let restore = op.restores.last_mut().unwrap();
+        restore.status = status;
+        restore.failure = Some(error.clone());
+    }
+    if !restoring || uncertain {
+        op.items[index].status = status;
+        op.items[index].failure = Some(error);
+    }
+    if uncertain {
+        op.status = Status::RequiresReview;
+    }
+}
+
+pub(super) fn finish(op: &mut CleanupOperation) {
+    for item in &mut op.items {
+        if matches!(item.status, Item::Pending | Item::Validating) {
+            item.status = Item::Cancelled;
+        }
+    }
+    let moved = op.items.iter().filter(|i| i.status == Item::Moved).count();
+    op.status = if op.items.iter().any(|i| i.status == Item::Uncertain) {
+        Status::RequiresReview
+    } else if moved == op.items.len() {
+        Status::Completed
+    } else if moved > 0 {
+        Status::PartiallyCompleted
+    } else if op.items.iter().any(|i| i.status == Item::Failed) {
+        Status::Failed
+    } else {
+        Status::Cancelled
+    };
+    op.completed_at = Some(now());
+}

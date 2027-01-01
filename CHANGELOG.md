@@ -1,0 +1,44 @@
+# Changelog
+
+## Unreleased — Phase 2B
+
+- Added a Rust unit-test prototype for confirmed, recoverable moves of synthetic Cargo targets and explicit restoration.
+- Added SQLite v5 operation history and recovery records independent of scan retention. Interrupted intentions require manual review.
+- Added confirmation details, read-only Cleanup History and per-item outcome displays. Moving and restoring files remain unavailable in the desktop app.
+
+## 0.1.0-alpha.1 — Unreleased
+
+### Phase 2A.2
+
+- Added the read-only version label, clearer folder reapproval and cancellation messages, and compact desktop layouts.
+- Aligned project estimates with plan eligibility and distinguished Explorer errors from empty folders.
+- Added browser coverage for keyboard navigation, the minimum window size and project estimates.
+- Prepared Linux packaging, tag-based candidate builds and the [alpha release notes](docs/alpha-release-notes.md).
+- Corrected Debian prerelease ordering, included the MIT and Inter font licenses in Linux packages, and added a glibc baseline check for release builds.
+
+### Phase 2A.1
+
+- Added root grants, project marker verification, configuration conflict detection and SQLite v4.
+- Added per-item observation times, specific rejection reasons, consistent plan transitions and compact status polling.
+- Applied depth limits to planning and excluded DevClean application state. Separated plan eligibility from observed storage.
+- Added Linux CI and regression coverage for stale snapshots, configuration conflicts and interrupted validation.
+
+### Phase 2A
+
+- Added backend-owned dry-run plans with progress, rejection reasons, cancellation, expiry and revalidation.
+- Added subtree metadata fingerprints, read-only verification and SQLite v3 policy revisions. Older scans require a rescan for planning.
+
+### Phase 1.5
+
+- Fixed mixed-project detection, link handling, protection across scan boundaries and estimates for high-risk artifacts.
+- Added backend scan sessions, acknowledged controls, filesystem identity checks and historical policy refresh.
+- Migrated SQLite tree rows to typed columns and bounded directory pages. Added virtualized expansion, debounced search and persistent charts.
+- Added regression tests and mixed-workspace benchmarks.
+
+### Phase 1
+
+- Initialized the Linux desktop project and local scanner library.
+- Added manual scoped scanning, progress, cancellation, project discovery and storage accounting.
+- Added dashboard, interactive explorer, project and artifact views, keyboard search and local settings.
+- Added read-only review previews and retained scan history.
+- Added filesystem, persistence, component and browser tests and an isolated scanner benchmark.
