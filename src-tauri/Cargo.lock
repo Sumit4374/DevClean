@@ -523,6 +523,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tempfile",
+ "time",
  "tokio",
  "tracing",
  "tracing-subscriber",

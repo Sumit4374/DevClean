@@ -9,15 +9,7 @@ use crate::{
 use std::{fs, path::PathBuf};
 
 fn fixture(count: usize) -> Fixture {
-    let f = Fixture::new().unwrap();
-    for i in 0..count {
-        let project = f.scope.root.join(format!("project-{i}"));
-        fs::create_dir_all(project.join("target/debug")).unwrap();
-        fs::write(project.join("Cargo.toml"), "[package]").unwrap();
-        fs::write(project.join("target/debug/object"), b"generated").unwrap();
-        fs::write(project.join("source.rs"), b"unrelated").unwrap();
-    }
-    f
+    Fixture::seeded(count).unwrap()
 }
 
 fn prepare(f: &Fixture) -> (CleanupOperation, CleanupConfirmation) {

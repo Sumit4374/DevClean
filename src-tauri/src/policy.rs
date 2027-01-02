@@ -20,6 +20,8 @@ pub fn sensitive(name: &str) -> bool {
             | ".npmrc"
             | ".pypirc"
             | "credentials"
+            | "token"
+            | "stored_tokens"
             | "id_rsa"
             | "id_ed25519"
             | ".netrc"
@@ -84,6 +86,11 @@ impl<'a> Policy<'a> {
             }
         }
         for (path, selection) in &self.config.environments {
+            if selection.location.category == crate::environment::StorageKind::Model
+                && let Some(reason) = self.environment_issue(Path::new(path))
+            {
+                return Err(reason);
+            }
             if selection.location.path != *path || !self.approved_folder(Path::new(path)) {
                 return Err(
                     "An environment is excluded or outside the scan scope. Review your settings."
@@ -157,6 +164,7 @@ impl<'a> Policy<'a> {
         !critical(path)
             && !Self::intersects(&self.protected, path)
             && !Self::intersects(&self.excluded, path)
+            && !self.config.environments.keys().any(|p| path.starts_with(p) || Path::new(p).starts_with(path))
             && !self.excluded(path, path)
     }
     pub fn apply(&self, summary: &mut Summary) {
@@ -215,6 +223,9 @@ impl<'a> Policy<'a> {
             }
             if c.evidence.sensitive {
                 protect("Sensitive entries")
+            }
+            if c.evidence.model_data {
+                protect("Possible model weights or model library")
             }
             if c.evidence.incomplete {
                 protect("Incomplete scan")

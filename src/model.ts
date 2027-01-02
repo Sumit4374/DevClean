@@ -1,3 +1,47 @@
+export type EngineEndpoint =
+  "docker" | "dockerRootless" | "podman" | "podmanRootless";
+export interface EngineSocket {
+  endpoint: EngineEndpoint;
+  path: string;
+  availability: "present" | "missing" | "inaccessible" | "invalid";
+}
+export interface InventoryStatus {
+  endpoint: EngineEndpoint;
+  update: ScanUpdate;
+}
+export interface EngineResource {
+  id: string;
+  name: string;
+  size: number | null;
+  created: number | null;
+  sharedSize: number | null;
+  uniqueSize: number | null;
+  references: number | null;
+  tags: string[] | null;
+  image: string | null;
+  state: string | null;
+  volumes: string[] | null;
+  containers: string[] | null;
+  driver: string | null;
+  lastUsed: number | null;
+  reclaimable: number | null;
+  classes: string[];
+  evidence: string[];
+}
+export interface EngineSection {
+  items: EngineResource[] | null;
+  total: number | null;
+  reclaimable: number | null;
+}
+export interface EngineInventory {
+  version: string;
+  refreshed: number;
+  images: EngineSection;
+  containers: EngineSection;
+  volumes: EngineSection;
+  buildCache: EngineSection;
+  warnings: string[];
+}
 export interface Settings {
   theme: "dark" | "light" | "system";
   units: "binary" | "decimal";
@@ -40,7 +84,8 @@ export interface EnvironmentLocation {
     | "Browser"
     | "Sdk"
     | "Emulator"
-    | "Distribution";
+    | "Distribution"
+    | "Model";
   risk: Candidate["risk"];
   confidence: string;
   evidence: string;
@@ -54,8 +99,30 @@ export interface Discovery {
   locations: EnvironmentLocation[];
   warnings: string[];
 }
+export interface ModelItem {
+  name: string;
+  path: string;
+  category: string;
+  format: string;
+  revision: string | null;
+  confidence: string;
+  modified: number;
+  logical: number | null;
+  exclusive: Size | null;
+  shared: Size;
+  partial: boolean;
+}
+export interface ModelLibrary {
+  exclusive: Size;
+  shared: Size;
+  unattributed: Size;
+  items: ModelItem[];
+  partial: boolean;
+  warnings: string[];
+}
 export interface Inventory {
   location: EnvironmentLocation;
+  models?: ModelLibrary;
   associatedProject?: string;
   nodeId: number | null;
   size: Size | null;
@@ -113,6 +180,7 @@ export interface Candidate {
     hardLinks: number;
     shared: Size;
     sensitive: boolean;
+    modelData?: boolean;
     incomplete: boolean;
     excluded: boolean;
     special: boolean;

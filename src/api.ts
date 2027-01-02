@@ -2,6 +2,10 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   Config,
+  EngineEndpoint,
+  EngineSocket,
+  EngineInventory,
+  InventoryStatus,
   Discovery,
   Settings,
   Summary,
@@ -38,6 +42,17 @@ export const api = {
   choose: (generation: number) =>
     call<Config>("choose_folders", { generation }),
   discoverEnvironments: () => call<Discovery>("discover_environments"),
+  discoverModels: () => call<Discovery>("discover_models"),
+  chooseModelDirectory: (generation: number, lmStudio: boolean) =>
+    call<Config>("choose_model_directory", { generation, lmStudio }),
+  containerEndpoints: () => call<EngineSocket[]>("container_endpoints"),
+  startInventory: (endpoint: EngineEndpoint) =>
+    call<ScanUpdate>("start_inventory", { endpoint }),
+  inventoryStatus: () => call<InventoryStatus | null>("inventory_status"),
+  cancelInventory: (session: string) =>
+    call<ScanUpdate>("cancel_inventory", { session }),
+  containerInventory: (endpoint: EngineEndpoint) =>
+    call<EngineInventory | null>("container_inventory", { endpoint }),
   chooseEnvironment: (generation: number, id: string) =>
     call<Config>("choose_environment", { generation, id }),
   removeEnvironment: (generation: number, id: string) =>

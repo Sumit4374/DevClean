@@ -15,11 +15,13 @@ use tauri_plugin_dialog::DialogExt;
 
 type Result<T> = std::result::Result<T, String>;
 #[derive(Clone)]
-struct App {
+pub(crate) struct App {
     db: Arc<Mutex<Store>>,
     active: Arc<Mutex<Sessions>>,
     planner: Arc<Planner>,
     discovery: Arc<Mutex<Option<crate::environment::Discovery>>>,
+    models: Arc<Mutex<Option<crate::environment::Discovery>>>,
+    pub(crate) inventory: Arc<Mutex<crate::containers::desktop::Jobs>>,
 }
 impl App {
     fn change(&self, generation: i64, change: ConfigChange) -> Result<Config> {
@@ -134,19 +136,66 @@ async fn discover_environments(state: State<'_, App>) -> Result<crate::environme
 }
 
 #[tauri::command]
+async fn discover_models(state: State<'_, App>) -> Result<crate::environment::Discovery> {
+    let cache = state.models.clone();
+    let config = state.query(Store::config).await?;
+    tokio::task::spawn_blocking(move || {
+        let mut latest = cache.lock().unwrap();
+        *latest = None;
+        let report = crate::models::discover_local(&config)?;
+        *latest = Some(report.clone());
+        Ok(report)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn choose_model_directory(
+    app: tauri::AppHandle,
+    state: State<'_, App>,
+    generation: i64,
+    lm_studio: bool,
+) -> Result<Config> {
+    let chosen = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("Select a local model directory")
+            .set_can_create_directories(false)
+            .blocking_pick_folder()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(chosen) = chosen else {
+        return configuration(state).await;
+    };
+    let path = chosen.into_path().map_err(|e| e.to_string())?;
+    let location = state
+        .query(move |db| crate::models::custom(&db.config()?, &path, lm_studio))
+        .await?;
+    state.change(
+        generation,
+        ConfigChange::IncludeEnvironment(Box::new(location)),
+    )
+}
+
+#[tauri::command]
 async fn choose_environment(
     app: tauri::AppHandle,
     state: State<'_, App>,
     generation: i64,
     id: String,
 ) -> Result<Config> {
-    let location = state
-        .discovery
-        .lock()
-        .unwrap()
-        .as_ref()
-        .and_then(|report| report.locations.iter().find(|l| l.id == id))
-        .cloned()
+    let location = [&state.discovery, &state.models]
+        .into_iter()
+        .find_map(|cache| {
+            cache
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|report| report.locations.iter().find(|l| l.id == id))
+                .cloned()
+        })
         .ok_or("Discover locations again before approval")?;
     if let Some(reason) = &location.blocked {
         return Err(reason.clone());
@@ -415,6 +464,8 @@ pub fn run() {
                 active: Default::default(),
                 planner: Default::default(),
                 discovery: Default::default(),
+                models: Default::default(),
+                inventory: Default::default(),
             });
             Ok(())
         })
@@ -427,6 +478,13 @@ pub fn run() {
             cancel_cleanup_plan,
             choose_folders,
             discover_environments,
+            discover_models,
+            choose_model_directory,
+            crate::containers::desktop::container_endpoints,
+            crate::containers::desktop::start_inventory,
+            crate::containers::desktop::inventory_status,
+            crate::containers::desktop::cancel_inventory,
+            crate::containers::desktop::container_inventory,
             choose_environment,
             remove_environment,
             remove_folder,

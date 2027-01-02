@@ -9,6 +9,8 @@ import {
   Layers,
   Database,
   Server,
+  Container,
+  BrainCircuit,
   ListChecks,
   History,
   Archive,
@@ -39,6 +41,7 @@ import { Explorer } from "./explorer";
 import { Preferences, ScanHistory } from "./settings";
 import { CleanupHistory } from "./operations";
 import { Environments } from "./environments";
+import { Containers } from "./containers";
 
 const groups: [string, [Page, LucideIcon][]][] = [
   [
@@ -56,6 +59,8 @@ const groups: [string, [Page, LucideIcon][]][] = [
       ["Build Artifacts", Layers],
       ["Tool Caches", Database],
       ["Developer Environments", Server],
+      ["AI Models", BrainCircuit],
+      ["Containers", Container],
     ],
   ],
   [
@@ -320,6 +325,10 @@ function CurrentPage() {
       return <Projects />;
     case "Developer Environments":
       return <Environments />;
+    case "AI Models":
+      return <Environments models />;
+    case "Containers":
+      return <Containers />;
     case "Cleanup Queue":
       return <Queue />;
     case "Cleanup History":
@@ -450,7 +459,7 @@ export function App() {
                     {config.reapproval.some(
                       (path) => config.environments?.[path],
                     )
-                      ? "Renew environment approvals in Developer Environments and other folder approvals in Settings before scanning."
+                      ? "Renew library approvals in AI Models or Developer Environments and other folder approvals in Settings before scanning."
                       : "Select the affected folders again in Settings before scanning."}
                   </p>
                 )}

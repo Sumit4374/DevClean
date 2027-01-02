@@ -186,6 +186,25 @@ async function start(page: import("@playwright/test").Page, wide = false) {
                 return "cancelled";
               case "configuration":
                 return initialConfig;
+              case "container_endpoints":
+                return [
+                  {
+                    endpoint: "docker",
+                    path: "/run/docker.sock",
+                    availability: "present",
+                  },
+                  {
+                    endpoint: "podman",
+                    path: "/run/podman/podman.sock",
+                    availability: "missing",
+                  },
+                ];
+              case "discover_models":
+                return { locations: [], warnings: [] };
+              case "inventory_status":
+                return null;
+              case "container_inventory":
+                return null;
               case "snapshot":
                 return started ? snapshot : null;
               case "choose_folders":
@@ -348,6 +367,38 @@ test("expanded rows stay virtualized, pagination is stable, and search preserves
   expect(errors).toEqual([]);
 });
 
+test("AI Models supports explicit discovery at the minimum desktop size", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 920, height: 620 });
+  const errors = await start(page);
+  await page.getByRole("button", { name: "AI Models", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Refresh all approved roots" }),
+  ).toBeDisabled();
+  await page.getByRole("button", { name: "Discover libraries" }).click();
+  await expect(page.getByText("No model libraries found")).toBeVisible();
+  await expect(page.locator(".foot")).toBeInViewport({ ratio: 1 });
+  expect(errors).toEqual([]);
+});
+test("container discovery keeps filesystem results independent and waits for manual refresh", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 920, height: 620 });
+  const errors = await start(page);
+  await page.getByRole("button", { name: "Containers", exact: true }).click();
+  await expect(page.getByText("Socket available")).toBeVisible();
+  const refresh = page.getByRole("button", { name: "Refresh inventory" });
+  await expect(refresh).toBeEnabled();
+  await page.getByText("Podman", { exact: true }).click();
+  await expect(refresh).toBeDisabled();
+  await expect(
+    page.getByText("No accessible socket for this endpoint."),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Dashboard", exact: true }).click();
+  await expect(page.getByText("12 files scanned")).toBeVisible();
+  expect(errors).toEqual([]);
+});
 test("the minimum desktop window keeps the version visible and supports keyboard navigation", async ({
   page,
 }) => {

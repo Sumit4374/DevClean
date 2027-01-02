@@ -100,6 +100,8 @@ pub struct OperationStorage {
     pub estimated_recoverable: Size,
     pub moved: Size,
     pub retained: Size,
+    #[serde(default)]
+    pub restored: Size,
     // Independent observations of available bytes. Other writers can affect both.
     pub free_before: Option<u64>,
     pub free_after: Option<u64>,

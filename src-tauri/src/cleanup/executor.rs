@@ -17,6 +17,8 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::{
     path::Path,
+    collections::HashMap,
+    time::Duration,
     sync::{
         Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
@@ -46,6 +48,7 @@ pub(super) struct Fixture {
     pub scope: Scope,
     pub db: Mutex<Store>,
     engine: Engine,
+    targets: HashMap<String, crate::identity::Identity>,
 }
 
 fn digest(op: &CleanupOperation) -> Result<[u8; 32]> {
@@ -53,8 +56,25 @@ fn digest(op: &CleanupOperation) -> Result<[u8; 32]> {
 }
 
 impl Fixture {
-    pub fn new() -> Result<Self> {
+    pub fn seeded(count: usize) -> Result<Self> {
         let scope = Scope::new()?;
+        let mut targets = HashMap::new();
+        for i in 0..count {
+            let project = scope.root.join(format!("project-{i}"));
+            let target = project.join("target");
+            std::fs::create_dir_all(target.join("debug")).map_err(|e| e.to_string())?;
+            for (name, data) in [
+                ("Cargo.toml", "[package]"),
+                ("target/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55"),
+                ("target/debug/object", "generated"),
+                ("source.rs", "unrelated"),
+            ] {
+                std::fs::write(project.join(name), data).map_err(|e|e.to_string())?;
+            }
+            let fd = scanner::open_folder(&target).map_err(|e|e.to_string())?;
+            let stat = rustix::fs::fstat(&fd).map_err(|e|e.to_string())?;
+            targets.insert(target.display().to_string(), crate::identity::Identity::from(&stat));
+        }
         let mut db = Store::open(&scope.database())?;
         db.update_config(
             0,
@@ -64,6 +84,7 @@ impl Fixture {
             scope,
             db: Mutex::new(db),
             engine: Engine::default(),
+            targets,
         })
     }
 
@@ -84,36 +105,49 @@ impl Fixture {
 
     pub fn change(&self, change: ConfigChange) -> Result<Config> {
         let _lease = self.lease()?;
+        let path = match &change {
+            ConfigChange::SetPolicy { path, .. } | ConfigChange::RemovePolicy { path, .. } => Some(path),
+            ConfigChange::IncludeEnvironment(location) => Some(&location.path),
+            ConfigChange::ScanSettings {..} | ConfigChange::Theme(_) => None,
+            _ => return Err("Unsupported fixture configuration".into()),
+        };
+        if path.is_some_and(|p| !Path::new(p).starts_with(&self.scope.root) || Path::new(p).components().any(|c| matches!(c, std::path::Component::ParentDir))) {
+            return Err("Outside the fixture workspace".into());
+        }
         let mut db = self.db.lock().unwrap();
         let generation = db.config()?.generation;
         db.update_config(generation, change)
     }
 
     pub fn scan(&self) -> Result<i64> {
+        self.scan_with(&scanner::Control::default(), |_| {})
+    }
+
+    pub fn scan_with(&self, control: &scanner::Control, progress: impl Fn(scanner::Progress) + Sync) -> Result<i64> {
         let _lease = self.lease()?;
         let mut db = self.db.lock().unwrap();
         let config = db.config()?;
         if config.roots != [self.scope.root.display().to_string()] {
             return Err("Only the original fixture can be scanned".into());
         }
-        let report = scanner::scan(&config, &scanner::Control::default(), |_| {})?;
+        let report = scanner::scan(&config, control, progress)?;
         Ok(db.save_scan(report)?.id)
     }
 
     pub fn plan(&self, scan_id: i64, candidate_ids: Vec<usize>) -> Result<PlanView> {
+        self.plan_with(PlanRequest { scan_id, candidate_ids }, |_| {})
+    }
+
+    pub fn plan_with(&self, request: PlanRequest, progress: impl Fn(super::PlanProgress)) -> Result<PlanView> {
         let _lease = self.lease()?;
-        self.engine.planner.create(
-            &self.db,
-            PlanRequest {
-                scan_id,
-                candidate_ids,
-            },
-            |_| {},
-        )
+        self.engine.planner.create(&self.db, request, progress)
+    }
+
+    pub fn view(&self, id: &str) -> Result<PlanView> {
+        self.engine.planner.get(&self.db, id)
     }
 
     pub fn cancel_plan(&self, id: &str) -> Result<()> {
-        let _lease = self.lease()?;
         self.engine.planner.cancel(&self.db, id)?;
         Ok(())
     }
@@ -146,7 +180,7 @@ impl Fixture {
                 digest: confirmation.digest,
                 nonce,
             },
-            expires: Instant::now() + LIFETIME,
+            expires: Instant::now() + Duration::from_secs(60),
             restore,
         });
         Ok(confirmation)
@@ -199,7 +233,8 @@ impl Fixture {
                 }
                 ValidationResult::Validated { evidence } => {
                     let supported =
-                        evidence.project.rule == "cargo.target" && item.risk == Some(Risk::Low);
+                        evidence.project.rule == "cargo.target" && item.risk == Some(Risk::Low)
+                        && item.confidence.as_deref() == Some("High");
                     (Some(evidence), (!supported).then_some(Failure::Unsupported))
                 }
             };
@@ -516,6 +551,8 @@ impl Fixture {
         let evidence = item.evidence.as_ref().ok_or(Failure::Unsupported)?;
         let original = item.path.as_deref().ok_or(Failure::OutsideFixture)?;
         if item.risk != Some(Risk::Low)
+            || evidence.files != 2 || evidence.directories != 2
+            || self.targets.get(original) != Some(&evidence.identity.object)
             || Path::new(original) != self.scope.root.join(&evidence.identity.relative)
             || item.destination.as_deref()
                 != Some(&self.scope.destination(&op.id, item.candidate_id))
@@ -576,6 +613,7 @@ impl Fixture {
             let candidate = current.as_ref().ok_or(Failure::StalePlan)?;
             if candidate.path != original
                 || candidate.risk != Risk::Low
+                || candidate.confidence != "High"
                 || candidate.rule != "cargo.target"
             {
                 return Err(Failure::Unsupported);

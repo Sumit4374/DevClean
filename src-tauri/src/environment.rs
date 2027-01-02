@@ -24,6 +24,7 @@ pub enum StorageKind {
     Sdk,
     Emulator,
     Distribution,
+    Model,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +61,8 @@ pub struct Selection {
 #[serde(rename_all = "camelCase")]
 pub struct Inventory {
     pub location: Location,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<crate::models::Library>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub associated_project: Option<String>,
     pub node_id: Option<usize>,
@@ -140,17 +143,17 @@ pub fn discover_local(config: &Config) -> Result<Discovery, String> {
     discover(config, &vars)
 }
 
-struct Catalog<'a> {
+pub(crate) struct Catalog<'a> {
     vars: &'a BTreeMap<String, String>,
-    home: PathBuf,
-    cache: PathBuf,
+    pub(crate) home: PathBuf,
+    pub(crate) cache: PathBuf,
     data: PathBuf,
     policy: Policy<'a>,
     config: &'a Config,
-    report: Discovery,
+    pub(crate) report: Discovery,
 }
 
-fn base(vars: &BTreeMap<String, String>, key: &str, default: PathBuf) -> PathBuf {
+pub(crate) fn base(vars: &BTreeMap<String, String>, key: &str, default: PathBuf) -> PathBuf {
     vars.get(key)
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
@@ -158,42 +161,55 @@ fn base(vars: &BTreeMap<String, String>, key: &str, default: PathBuf) -> PathBuf
 }
 
 pub fn discover(config: &Config, vars: &BTreeMap<String, String>) -> Result<Discovery, String> {
-    let home = base(vars, "HOME", PathBuf::new());
-    if home
-        .to_str()
-        .is_none_or(|s| crate::policy::validate_root(s).is_err())
-    {
-        return Err("A safe absolute home directory is required for discovery.".into());
-    }
-    let mut catalog = Catalog {
-        cache: base(vars, "XDG_CACHE_HOME", home.join(".cache")),
-        data: base(vars, "XDG_DATA_HOME", home.join(".local/share")),
-        home,
-        vars,
-        policy: Policy::new(config)?,
-        config,
-        report: Discovery::default(),
-    };
+    let mut catalog = Catalog::new(config, vars)?;
     catalog.node();
     catalog.python();
     catalog.jvm();
     catalog.systems();
     catalog.mobile();
-    catalog.report.locations.sort_by(|a, b| {
-        a.ecosystem
-            .cmp(&b.ecosystem)
-            .then(a.tool.cmp(&b.tool))
-            .then(a.path.cmp(&b.path))
-    });
-    Ok(catalog.report)
+    Ok(catalog.finish())
+}
+
+impl<'a> Catalog<'a> {
+    pub(crate) fn new(
+        config: &'a Config,
+        vars: &'a BTreeMap<String, String>,
+    ) -> Result<Self, String> {
+        let home = base(vars, "HOME", PathBuf::new());
+        if home
+            .to_str()
+            .is_none_or(|s| crate::policy::validate_root(s).is_err())
+        {
+            return Err("A safe absolute home directory is required for discovery.".into());
+        }
+        Ok(Self {
+            cache: base(vars, "XDG_CACHE_HOME", home.join(".cache")),
+            data: base(vars, "XDG_DATA_HOME", home.join(".local/share")),
+            home,
+            vars,
+            policy: Policy::new(config)?,
+            config,
+            report: Discovery::default(),
+        })
+    }
+
+    pub(crate) fn finish(mut self) -> Discovery {
+        self.report.locations.sort_by(|a, b| {
+            a.ecosystem
+                .cmp(&b.ecosystem)
+                .then(a.tool.cmp(&b.tool))
+                .then(a.path.cmp(&b.path))
+        });
+        self.report
+    }
 }
 
 impl Catalog<'_> {
-    fn path(&self, key: &str, default: PathBuf) -> PathBuf {
+    pub(crate) fn path(&self, key: &str, default: PathBuf) -> PathBuf {
         base(self.vars, key, default)
     }
 
-    fn add(
+    pub(crate) fn add(
         &mut self,
         ecosystem: &str,
         tool: &str,
@@ -260,6 +276,8 @@ impl Catalog<'_> {
                         "Python virtual environment" => &["pyvenv.cfg"],
                         "JDK" => &["release","bin"],
                         "Flutter" => &["dart-sdk","artifacts"],
+                        "Ollama" => &["manifests", "blobs"],
+                        "Torch Hub" => &["checkpoints"],
                         _ => &[],
                     };
                     marker = markers.iter().find(|name| fs::statat(&fd, **name, AtFlags::SYMLINK_NOFOLLOW)
@@ -276,6 +294,17 @@ impl Catalog<'_> {
         {
             blocked =
                 Some("Overlaps another included environment. Remove that selection first.".into());
+        }
+        if self
+            .config
+            .environments
+            .get(path_text)
+            .is_some_and(|s| (s.location.category == Model) != (kind == Model))
+        {
+            blocked = Some(
+                "This folder already belongs to a different inventory. Remove its label first."
+                    .into(),
+            );
         }
         if self
             .config
@@ -299,6 +328,11 @@ impl Catalog<'_> {
             return;
         }
         let (risk, guidance, limitation) = match kind {
+            Model => (
+                Risk::High,
+                "Preserve original weights, datasets and training records.",
+                "Local edits and fine-tuning may be irreplaceable. Age does not establish use.",
+            ),
             Cache => (
                 Risk::Review,
                 "The tool can usually regenerate cached output during normal use.",
@@ -339,7 +373,13 @@ impl Catalog<'_> {
             Some(name) => format!("{source} · found {name}"),
             None => source.to_string(),
         };
-        let id = Sha256::digest(path_text.as_bytes())
+        let mut hash = Sha256::new();
+        if kind == Model {
+            hash.update(b"model\0");
+        }
+        let id = hash
+            .chain_update(path_text.as_bytes())
+            .finalize()
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
@@ -355,7 +395,8 @@ impl Catalog<'_> {
             purpose: purpose.into(),
             guidance: guidance.into(),
             limitation: limitation.into(),
-            shared: matches!(kind, Cache | Store | Browser | Distribution),
+            shared: matches!(kind, Cache | Store | Browser | Distribution)
+                || matches!(tool, "Ollama" | "Hugging Face Hub"),
             blocked,
             observed,
         });
@@ -906,6 +947,11 @@ impl Config {
         }
         if self.environments.len() >= 32 && !self.environments.contains_key(&location.path) {
             return Err("Select up to 32 environment locations".into());
+        }
+        if self.environments.get(&location.path).is_some_and(|s| {
+            (s.location.category == StorageKind::Model) != (location.category == StorageKind::Model)
+        }) {
+            return Err("This location already belongs to another inventory.".into());
         }
         if self
             .environments

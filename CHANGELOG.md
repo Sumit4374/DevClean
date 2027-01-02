@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased — Phase 3C
+
+- Added AI Models for Ollama, Hugging Face, LM Studio, PyTorch, Keras and custom model folders. Discovery and scanning require separate user actions.
+- Added revision, tag and shared blob accounting with explicit unknowns, partial observations and searchable model details. Model storage stays outside cleanup estimates.
+- Added synthetic coverage and desktop captures in the [Phase 3C report](docs/phase-3c-report.md).
+
+## Unreleased — Phase 3B
+
+- Added a Containers view for local Docker and Podman sockets, including rootless variants. Each inventory refresh requires native approval.
+- Added image, container, volume and build cache details where supported. Engine totals and reclaimable estimates remain separate from filesystem scans.
+- Added bounded read-only requests, cancellation, partial results, resource filters and persistent-data warnings. See the [Phase 3B report](docs/phase-3b-report.md).
+
 ## Unreleased — Phase 3A
 
 - Added Developer Environments with explicit discovery, native folder approval, search, category and ecosystem filters, scan-based totals and restoration guidance.

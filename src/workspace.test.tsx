@@ -8,6 +8,8 @@ import {
   bytes,
   type Summary,
   type EnvironmentLocation,
+  type EngineInventory,
+  type EngineResource,
   type PlanView,
   type CleanupOperation,
 } from "./model";
@@ -156,6 +158,233 @@ afterEach(() => {
   vi.restoreAllMocks();
   useWorkspace.setState(useWorkspace.getInitialState());
 });
+it("requires explicit model discovery and native approval before measuring a custom library", async () => {
+  const discover = vi
+    .spyOn(api, "discoverModels")
+    .mockRejectedValueOnce("Discovery failed")
+    .mockResolvedValue({ locations: [], warnings: [] });
+  const choose = vi
+    .spyOn(api, "chooseModelDirectory")
+    .mockResolvedValue(initialConfig);
+  fireEvent.click(await screen.findByRole("button", { name: "AI Models" }));
+  expect(discover).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Discover libraries"));
+  await screen.findByText("Discovery failed");
+  fireEvent.click(screen.getByText("Discover libraries"));
+  await screen.findByText("No model libraries found");
+  fireEvent.change(screen.getByLabelText("Custom library type"), {
+    target: { value: "lm" },
+  });
+  fireEvent.click(screen.getByText("Choose model folder"));
+  expect(choose).toHaveBeenCalledWith(0, true);
+  expect(api.scan).not.toHaveBeenCalled();
+});
+
+it("shows model observations independently of developer caches and pages large inventories", async () => {
+  const location: EnvironmentLocation = {
+    id: "model",
+    path: "/tmp/sample",
+    ecosystem: "Hugging Face",
+    tool: "Hugging Face Hub",
+    category: "Model",
+    risk: "High",
+    confidence: "High",
+    evidence: "Hub",
+    purpose: "Revisions",
+    guidance: "Keep weights",
+    limitation: "Local changes",
+    blocked: null,
+    shared: true,
+  };
+  const items = Array.from({ length: 65 }, (_, index) => ({
+    name: "demo-" + index,
+    path: "/tmp/sample/" + index,
+    category: "Model revision",
+    revision: "v" + index,
+    format: index === 0 ? "Unknown" : "GGUF",
+    confidence: "Medium",
+    modified: 1700000000,
+    logical: index === 0 ? null : size.apparent,
+    exclusive: index === 0 ? null : zero,
+    shared: size,
+    partial: index === 0,
+  }));
+  const report = {
+    ...summary,
+    candidates: [],
+    environments: [
+      {
+        location,
+        size,
+        grant: { generation: 1 },
+        nodeId: 0,
+        risk: "High" as const,
+        warning: null,
+        evidence: summary.candidates[0].evidence,
+        models: {
+          exclusive: zero,
+          shared: size,
+          unattributed: zero,
+          items,
+          partial: true,
+          warnings: ["Missing blob"],
+        },
+      },
+    ],
+  };
+  await screen.findByText("Welcome to DevClean");
+  useWorkspace.getState().show(report);
+  fireEvent.click(screen.getByRole("button", { name: "AI Models" }));
+  await screen.findByText("Missing blob");
+  expect(screen.getByText("2 KiB allocated · 1.21 KiB apparent")).toBeTruthy();
+  expect(screen.queryByText("demo-64")).toBeNull();
+  fireEvent.click(screen.getByText("Next"));
+  expect(screen.getByText("demo-64")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Model format"), {
+    target: { value: "Unknown" },
+  });
+  fireEvent.click(screen.getByText("demo-0"));
+  expect(screen.getByText("Model details")).toBeTruthy();
+  expect(
+    screen.getByText(
+      "Incomplete references or scan. Some measurements are unknown.",
+    ),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "Developer Environments" }),
+  );
+  expect(screen.queryByText("Hugging Face Hub")).toBeNull();
+});
+
+it("checks local engine availability without connecting to missing or inaccessible sockets", async () => {
+  vi.spyOn(api, "containerEndpoints").mockResolvedValue([
+    { endpoint: "docker", path: "/run/docker.sock", availability: "missing" },
+    {
+      endpoint: "podmanRootless",
+      path: "/run/user/1000/podman/podman.sock",
+      availability: "inaccessible",
+    },
+  ]);
+  vi.spyOn(api, "inventoryStatus").mockResolvedValue(null);
+  vi.spyOn(api, "containerInventory").mockResolvedValue(null);
+  const start = vi.spyOn(api, "startInventory");
+  fireEvent.click(await screen.findByRole("button", { name: "Containers" }));
+  await screen.findByText("Permission denied");
+  fireEvent.click(screen.getByText("Podman · Rootless"));
+  expect(screen.getByText("Refresh inventory")).toHaveProperty(
+    "disabled",
+    true,
+  );
+  expect(start).not.toHaveBeenCalled();
+  expect(api.scan).not.toHaveBeenCalled();
+});
+
+it("refreshes a single engine and keeps shared storage separate from filesystem totals", async () => {
+  const image: EngineResource = {
+    id: "sha256:a",
+    name: "sha256:a",
+    size: 200,
+    created: null,
+    sharedSize: 100,
+    uniqueSize: 100,
+    references: 0,
+    tags: ["example:latest"],
+    image: null,
+    state: null,
+    volumes: null,
+    containers: null,
+    driver: null,
+    lastUsed: null,
+    reclaimable: null,
+    classes: ["Unreferenced", "Shared"],
+    evidence: ["No references", "Shared layers"],
+  };
+  const report: EngineInventory = {
+    version: "5.1",
+    refreshed: 1700000000,
+    warnings: ["Missing mount names"],
+    images: {
+      total: 300,
+      reclaimable: null,
+      items: [
+        image,
+        {
+          ...image,
+          id: "b",
+          name: "b",
+          size: null,
+          tags: [],
+          classes: ["Unknown"],
+        },
+      ],
+    },
+    containers: { total: null, reclaimable: null, items: [] },
+    volumes: {
+      total: null,
+      reclaimable: null,
+      items: [
+        {
+          ...image,
+          id: "backup",
+          name: "backup",
+          tags: null,
+          classes: ["Persistent data"],
+        },
+      ],
+    },
+    buildCache: { total: null, reclaimable: null, items: null },
+  };
+  const update = {
+    session: "inventory-1",
+    phase: "running" as const,
+    sequence: 0,
+    error: null,
+    snapshot: null,
+    progress: null,
+  };
+  vi.spyOn(api, "containerEndpoints").mockResolvedValue([
+    {
+      endpoint: "podman",
+      path: "/run/podman/podman.sock",
+      availability: "present",
+    },
+  ]);
+  const status = vi.spyOn(api, "inventoryStatus").mockResolvedValue(null);
+  const inventory = vi.spyOn(api, "containerInventory").mockResolvedValue(null);
+  const start = vi.spyOn(api, "startInventory").mockImplementation(async () => {
+    status.mockResolvedValue({
+      endpoint: "podman",
+      update: { ...update, phase: "completed", sequence: 1 },
+    });
+    inventory.mockResolvedValue(report);
+    return update;
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Containers" }));
+  await screen.findByText("Refresh inventory to inspect this engine.");
+  expect(start).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Refresh inventory"));
+  await screen.findByText("example:latest");
+  expect(start).toHaveBeenCalledWith("podman");
+  expect(screen.getByText("300 B")).toBeTruthy();
+  expect(screen.getByText("Partial inventory")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Resource classification"), {
+    target: { value: "Shared" },
+  });
+  expect(screen.queryByText("Untagged")).toBeNull();
+  fireEvent.click(screen.getByText("example:latest"));
+  expect(screen.getByText("Unique size")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  fireEvent.click(screen.getByText("Volumes · 1"));
+  expect(screen.getByText(/irreplaceable files/)).toBeTruthy();
+  fireEvent.click(screen.getByText("Build Cache · —"));
+  expect(
+    screen.getByText("Build Cache inventory unavailable for this engine."),
+  ).toBeTruthy();
+  expect(useWorkspace.getState().report).toBeNull();
+  expect(api.scan).not.toHaveBeenCalled();
+});
+
 it("probes developer locations only on request and supports empty results and retry", async () => {
   const discover = vi
     .spyOn(api, "discoverEnvironments")

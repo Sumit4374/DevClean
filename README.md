@@ -49,6 +49,20 @@ When upgrading from Phase 2A, open **Settings**, choose each previously selected
 
 The [detection guide](docs/detection.md) lists supported layouts and overrides. Installed environments, SDKs, toolchains and emulator disks can contain important local data. All environment inventory stays outside cleanup previews and estimates.
 
+## Containers
+
+Open **Containers** to check standard local Docker and Podman sockets, including rootless installations. **Check sockets** reads metadata only. Select an endpoint and choose **Refresh inventory**. Confirm the exact socket in the native dialog. Engine socket access can grant broad privileges. Only approve an engine you trust.
+
+The view shows images, containers, volumes and available build cache records. Search, filter by classification, sort by size and open a resource for details. Engine estimates can overlap with other resources and filesystem scans. DevClean displays them separately. Unreferenced volumes can still contain important data.
+
+Inventory is held in memory until the app closes. The [Phase 3B report](docs/phase-3b-report.md) describes the supported APIs, limitations and [synthetic desktop example](docs/phase-3b-overview.png).
+
+## AI Models
+
+Open **AI Models** and select **Discover libraries** to check known local model and dataset directories. Confirm each folder in the native picker. For a custom library, select **Custom models** or **LM Studio** and choose **Choose model folder**. **Refresh all approved roots** starts a regular scan that includes your other approved folders.
+
+Search names and revisions, filter by format or ecosystem, and open a record to see its logical size and shared storage. The overview charges shared inodes once. Model storage stays outside cleanup previews and estimates. The [Phase 3C report](docs/phase-3c-report.md) lists supported paths and includes [desktop captures](docs/phase-3c-overview.png).
+
 ## Storage and privacy
 
 Allocated space uses Linux block counts multiplied by 512. Apparent size sums metadata lengths. Both include directory entries and count hard-linked files once per scan. The scanner follows no symbolic links, avoids nested mounts and reports skipped entries. Nested projects have inclusive totals in the project list. The ecosystem breakdown attributes each entry to its nearest project once and groups multi-ecosystem projects under Mixed. Shared hard-link bytes are excluded from reclaimable estimates.
@@ -61,7 +75,9 @@ Snapshots and settings live in the local application data directory under `org.d
 - The explorer shows directories and files of at least 64 MiB in pages of 200. Smaller files contribute to direct storage. The scanner limits scope to 32 roots, 250,000 indexed entries and 500,000 distinct hard-linked inodes.
 - Detection uses built-in rules. Project-level Git information indicates repository presence. The app does not inspect branches, changes or file contents. A candidate is a heuristic, and estimates do not predict how much space a deletion would free.
 - A tool can use a custom path visible only to a shell or configuration file. The desktop sees its own environment. Directory matches can be stale or ambiguous. Overlapping inventory locations require a choice of one folder.
-- Each scan walks the selected scope again. Incremental indexing, container and AI inventories, community rules, cleanup execution, Windows and macOS are future work.
+- Container discovery uses standard Linux Unix sockets. Custom and remote endpoints are outside its scope. Podman build cache and some engine totals may be unavailable.
+- Model identification uses filenames and local layouts. Only bounded Ollama manifests are parsed after approval. DevClean never loads weights or connects to an inference server. The system Ollama library under `/usr` is protected.
+- Each scan walks the selected scope again. Incremental indexing, community rules, cleanup execution, Windows and macOS are future work.
 - Scan depth applies from each approved root to discovery and planning. A directory with more than 100,000 entries cannot supply a complete fingerprint. A preview checks at most 500,000 entries. Linked trees, incomplete evidence and high-risk artifacts contribute zero to plan eligibility.
 - Validation records a separate time for each item. Project markers and subtree metadata can change after inspection. See the [Phase 2A.1 report](docs/phase-2a1-report.md).
 

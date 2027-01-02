@@ -19,6 +19,8 @@ export type Page =
   | "Build Artifacts"
   | "Tool Caches"
   | "Developer Environments"
+  | "AI Models"
+  | "Containers"
   | "Cleanup Queue"
   | "Cleanup History"
   | "Scan History"
@@ -228,9 +230,10 @@ export const useWorkspace = create<Workspace>((set, get) => ({
       if (update.phase === "completed") {
         const report = await api.snapshot(update.snapshot);
         if (!report) throw Error("Scan results are no longer available");
-        const inEnvironments = get().page === "Developer Environments";
+        const page = get().page;
         get().show(report);
-        if (inEnvironments) set({ page: "Developer Environments" });
+        if (page === "Developer Environments" || page === "AI Models")
+          set({ page });
         await refreshHistory();
       } else if (update.phase === "cancelled")
         set({

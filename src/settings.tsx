@@ -39,8 +39,10 @@ function PreferencesForm({ config }: { config: import("./model").Config }) {
               {path}
               {config.environments?.[path] && (
                 <small>
-                  {config.environments[path].location.tool} · Developer
-                  environment
+                  {config.environments[path].location.tool} ·{" "}
+                  {config.environments[path].location.category === "Model"
+                    ? "AI Models"
+                    : "Developer environment"}
                 </small>
               )}
             </span>
@@ -60,7 +62,18 @@ function PreferencesForm({ config }: { config: import("./model").Config }) {
             </Button>
           </div>
         ))}
-        {config.reapproval.some((path) => config.environments?.[path]) && (
+        {config.reapproval.some(
+          (path) => config.environments?.[path]?.location.category === "Model",
+        ) && (
+          <Button onClick={() => navigate("AI Models")}>
+            Renew model library approvals
+          </Button>
+        )}
+        {config.reapproval.some(
+          (path) =>
+            config.environments?.[path] &&
+            config.environments[path].location.category !== "Model",
+        ) && (
           <Button onClick={() => navigate("Developer Environments")}>
             Renew environment approvals
           </Button>

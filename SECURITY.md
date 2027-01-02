@@ -57,3 +57,19 @@ The renderer supplies a discovery ID and configuration generation. Rust resolves
 The regular scanner owns traversal, link accounting and depth limits. Inventory cannot enter a cleanup plan. Current selections also protect intersecting candidates in older reports. A directory match cannot prove tool ownership, safe regeneration or the absence of user data. See the [Phase 3A report](docs/phase-3a-report.md).
 
 The test backend uses descriptor-relative no-replace renames. The fixture owns the workspace and serializes its own writers. A directory lock cannot exclude external programs. Linux still resolves the source name at rename time, so replacement between validation and rename can move a different object. Post-move verification can detect some failures after the fact. Production execution remains disabled pending a separate review and owner approval. See the [Phase 2B report](docs/phase-2b-report.md).
+
+## Phase 3B container inventory
+
+Engine socket access can grant extensive control over the host. DevClean probes four fixed local Unix socket paths without connecting. Each refresh requires a native confirmation. The backend checks socket type, owner and access, rejects symlinks and holds a descriptor for the approved socket. The renderer supplies an endpoint ID only. No remote address, CLI or arbitrary request is accepted.
+
+On systemd hosts, DevClean checks the corresponding loaded socket and service units through local D-Bus calls with auto-start disabled. It refuses a known inactive socket-activated service. An engine can still stop between a status check and connection. Nonstandard service managers and socket proxies can obscure activation or forwarding. Approve only trusted local sockets.
+
+The engine adapters issue bounded HTTP GET requests for version and storage summaries. The engine can include unrelated metadata in its response. DevClean discards unrequested fields and retains only inventory details in memory. It never requests container inspection, environment variables, credentials or logs. Container records stay outside filesystem scans, cleanup plans and SQLite. See the [Phase 3B report](docs/phase-3b-report.md).
+
+## Phase 3C model libraries
+
+Model discovery probes directory metadata and allowlisted cache settings. The native picker authorizes a specific library. The scanner checks grants, exclusions and protection before collecting model observations. The standard Ollama service path under `/usr` remains protected.
+
+The only model file contents read are bounded, regular Ollama manifests in approved libraries. Descriptor-relative opens reject links and mount crossings. File identity and size are checked around the read. Only layer and configuration digest references are used. Hugging Face links are interpreted as text and matched against observed sibling blobs. No model weights, checkpoints, token files or configuration contents are loaded.
+
+Model metadata, including names, paths, tags and revisions, can appear in local SQLite history. Shared attribution describes the observed scope. It cannot establish whether an item is unused or safe to remove. Model libraries and detected weight evidence protect intersecting cleanup candidates. See the [Phase 3C report](docs/phase-3c-report.md).

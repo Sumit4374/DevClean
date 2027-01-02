@@ -567,6 +567,28 @@ main {
   min-height: 180px;
   overflow: auto;
 }
+.engine-tab {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  text-align: left;
+  padding: 12px;
+  font-size: 13px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.engine-tab:hover {
+  background: var(--hover);
+}
+.engine-tab.selected {
+  border-color: var(--accent);
+  background: var(--hover);
+}
+.engine-tab strong {
+  font-size: 18px;
+}
+.engine-tab small {
+  display: block;
+}
 .badge {
   border: 1px solid var(--border);
   border-radius: 5px;
@@ -691,6 +713,12 @@ h2 + p {
   border-radius: 8px;
   font-size: 13px;
   color: var(--muted);
+}
+.notice.High {
+  color: #ed8c84;
+}
+[data-theme="light"] .notice.High {
+  color: #b63732;
 }
 .bar {
   width: 90px;

@@ -145,6 +145,7 @@ pub struct Evidence {
     pub hard_links: u64,
     pub shared: Size,
     pub sensitive: bool,
+    pub model_data: bool,
     pub incomplete: bool,
     pub excluded: bool,
     pub special: bool,
@@ -156,6 +157,7 @@ impl Evidence {
         self.hard_links += other.hard_links;
         self.shared += other.shared;
         self.sensitive |= other.sensitive;
+        self.model_data |= other.model_data;
         self.incomplete |= other.incomplete;
         self.excluded |= other.excluded;
         self.special |= other.special;

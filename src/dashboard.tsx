@@ -112,10 +112,16 @@ function Ecosystems({ report }: { report: Summary | null }) {
                     name === "Other"
                       ? "Storage Explorer"
                       : report.environments?.some(
-                            (item) => item.location.ecosystem === name,
+                            (item) =>
+                              item.location.ecosystem === name &&
+                              item.location.category === "Model",
                           )
-                        ? "Developer Environments"
-                        : "Projects",
+                        ? "AI Models"
+                        : report.environments?.some(
+                              (item) => item.location.ecosystem === name,
+                            )
+                          ? "Developer Environments"
+                          : "Projects",
                     null,
                     null,
                     name === "Other" ? "" : name,

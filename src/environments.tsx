@@ -12,6 +12,7 @@ import {
 import { useWorkspace } from "./state";
 import { Button, Space } from "./ui";
 import { useDebounce } from "./use-debounce";
+import { ModelInventory } from "./models";
 
 function Breakdown({ rows }: { rows: Inventory[] }) {
   const units = useWorkspace((s) => s.config.settings.units);
@@ -179,6 +180,24 @@ function LocationRow({
             Remove from inventory
           </Button>
         )}
+        {renew &&
+          !discovered &&
+          location.category === "Model" &&
+          ["LM Studio", "Custom models"].includes(location.tool) && (
+            <Button
+              disabled={disabled}
+              onClick={() =>
+                update(() =>
+                  api.chooseModelDirectory(
+                    config.generation,
+                    location.tool === "LM Studio",
+                  ),
+                )
+              }
+            >
+              Choose folder again
+            </Button>
+          )}
         {discovered && (!selected || renew) && (
           <Button
             disabled={disabled || !!location.blocked}
@@ -203,29 +222,38 @@ function LocationRow({
   );
 }
 
-export function Environments() {
+export function Environments({ models = false }: { models?: boolean }) {
   const config = useWorkspace((s) => s.config);
   const report = useWorkspace((s) => s.report);
   const busy = useWorkspace((s) => s.busy);
   const scan = useWorkspace((s) => s.scan);
+  const update = useWorkspace((s) => s.update);
   const ecosystem = useWorkspace((s) => s.ecosystem);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("");
   const delayed = useDebounce(query.trim().toLowerCase());
   const discovery = useQuery({
-    queryKey: ["environment-discovery"],
-    queryFn: api.discoverEnvironments,
+    queryKey: [models ? "model-discovery" : "environment-discovery"],
+    queryFn: models ? api.discoverModels : api.discoverEnvironments,
     enabled: false,
   });
+  const measured = useMemo(
+    () =>
+      (report?.environments ?? []).filter(
+        (item) => (item.location.category === "Model") === models,
+      ),
+    [report, models],
+  );
   const rows = useMemo(() => {
     const locations = new Map<string, EnvironmentLocation>();
     const observed = new Map<string, Inventory>();
-    for (const item of report?.environments ?? []) {
+    for (const item of measured) {
       observed.set(item.location.id, item);
       locations.set(item.location.id, item.location);
     }
     for (const item of Object.values(config.environments ?? {}))
-      locations.set(item.location.id, item.location);
+      if ((item.location.category === "Model") === models)
+        locations.set(item.location.id, item.location);
     for (const item of discovery.data?.locations ?? [])
       locations.set(item.id, item);
     return [...locations.values()]
@@ -248,7 +276,7 @@ export function Environments() {
           };
         return { location, inventory };
       });
-  }, [config.environments, report, discovery.data]);
+  }, [config.environments, measured, discovery.data, models]);
   const ecosystems = [...new Set(rows.map((row) => row.location.ecosystem))];
   const filtered = rows.filter(
     ({ location: l }) =>
@@ -259,7 +287,11 @@ export function Environments() {
       ),
   );
   const detected = new Set(discovery.data?.locations.map((item) => item.id));
-  const count = Object.keys(config.environments ?? {}).length;
+  const count = Object.values(config.environments ?? {}).filter(
+    (item) => (item.location.category === "Model") === models,
+  ).length;
+  const [lmStudio, setLmStudio] = useState(false);
+  const [showLocations, setShowLocations] = useState(false);
   return (
     <>
       <div className="panel p-5">
@@ -267,13 +299,20 @@ export function Environments() {
           <h2>
             {count} included · {config.roots.length} scan roots
           </h2>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button
               disabled={busy || discovery.isFetching}
-              onClick={() => void discovery.refetch()}
+              onClick={() => {
+                setShowLocations(true);
+                void discovery.refetch();
+              }}
             >
               <FolderSearch />
-              {discovery.isFetching ? "Discovering…" : "Discover locations"}
+              {discovery.isFetching
+                ? "Discovering…"
+                : models
+                  ? "Discover libraries"
+                  : "Discover locations"}
             </Button>
             <Button
               variant="primary"
@@ -286,10 +325,41 @@ export function Environments() {
               onClick={scan}
             >
               <ScanLine />
-              Scan all approved roots
+              {models
+                ? "Refresh all approved roots"
+                : "Scan all approved roots"}
             </Button>
           </div>
         </div>
+        {models && (
+          <div className="flex flex-wrap gap-3 items-center mt-3">
+            <select
+              aria-label="Custom library type"
+              value={lmStudio ? "lm" : "custom"}
+              onChange={(e) => setLmStudio(e.target.value === "lm")}
+            >
+              <option value="custom">Custom models</option>
+              <option value="lm">LM Studio</option>
+            </select>
+            <Button
+              disabled={busy || discovery.isFetching}
+              onClick={() => {
+                setShowLocations(true);
+                void update(() =>
+                  api.chooseModelDirectory(config.generation, lmStudio),
+                );
+              }}
+            >
+              Choose model folder
+            </Button>
+            {rows.length > 0 && measured.length > 0 && (
+              <Button onClick={() => setShowLocations(!showLocations)}>
+                {showLocations ? "Hide libraries" : "Show libraries"} ·{" "}
+                {rows.length}
+              </Button>
+            )}
+          </div>
+        )}
         <p>
           Discovery checks known directory names and tool settings. Choose a
           location in the native folder picker before scanning. Sizes come from
@@ -297,7 +367,8 @@ export function Environments() {
         </p>
         {report && (
           <small className="mt-2">
-            Scan {report.id} · {date(report.finished)}
+            {models && measured.length ? "Last observation · " : ""}Scan{" "}
+            {report.id} · {date(report.finished)}
           </small>
         )}
       </div>
@@ -307,8 +378,12 @@ export function Environments() {
           {warning}
         </p>
       ))}
-      <Breakdown rows={report?.environments ?? []} />
-      {rows.length > 0 && (
+      {models ? (
+        <ModelInventory rows={measured} />
+      ) : (
+        <Breakdown rows={measured} />
+      )}
+      {rows.length > 0 && !models && (
         <div className="flex flex-wrap gap-3">
           <div className="input flex-1">
             <Search />
@@ -346,24 +421,31 @@ export function Environments() {
           </select>
         </div>
       )}
-      {filtered.map(({ location, inventory }) => (
-        <LocationRow
-          key={location.id}
-          location={location}
-          inventory={inventory}
-          discovered={detected.has(location.id)}
-          disabled={busy || discovery.isFetching}
-        />
-      ))}
-      {!filtered.length && !discovery.isFetching && !discovery.error && (
-        <div className="panel empty">
-          {rows.length
-            ? "No matching locations"
-            : discovery.data
-              ? "No developer locations found"
-              : "Discover caches, stores and installed tools to choose what to scan."}
-        </div>
-      )}
+      {(!models || showLocations || !measured.length) &&
+        (models ? rows : filtered).map(({ location, inventory }) => (
+          <LocationRow
+            key={location.id}
+            location={location}
+            inventory={inventory}
+            discovered={detected.has(location.id)}
+            disabled={busy || discovery.isFetching}
+          />
+        ))}
+      {!(models ? rows : filtered).length &&
+        !discovery.isFetching &&
+        !discovery.error && (
+          <div className="panel empty">
+            {rows.length
+              ? "No matching locations"
+              : discovery.data
+                ? models
+                  ? "No model libraries found"
+                  : "No developer locations found"
+                : models
+                  ? "Discover local libraries or choose a custom model folder."
+                  : "Discover caches, stores and installed tools to choose what to scan."}
+          </div>
+        )}
     </>
   );
 }

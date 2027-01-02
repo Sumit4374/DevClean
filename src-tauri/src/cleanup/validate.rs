@@ -260,6 +260,9 @@ impl Inspection<'_> {
             if policy::sensitive(name) {
                 return Err(Failure::Sensitive);
             }
+            if crate::models::possible_model(name) {
+                return Err(Failure::Protected);
+            }
             let path = relative.join(name);
             if self
                 .policy
