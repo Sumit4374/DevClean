@@ -73,6 +73,7 @@ const groups: [string, [Page, LucideIcon][]][] = [
   ],
 ];
 function Sidebar() {
+  const fixture = useWorkspace((s) => s.config.fixture);
   const { page, navigate, selected } = useWorkspace(
     useShallow((s) => ({
       page: s.page,
@@ -90,39 +91,54 @@ function Sidebar() {
         {groups.map(([title, links]) => (
           <section key={title}>
             <h3>{title}</h3>
-            {links.map(([name, Icon]) => (
-              <button
-                key={name}
-                aria-current={page === name ? "page" : undefined}
-                onClick={() => navigate(name)}
-              >
-                <Icon />
-                {name}
-                {name === "Cleanup Queue" && selected > 0 && (
-                  <span className="count">{selected}</span>
-                )}
-              </button>
-            ))}
+            {links
+              .filter(
+                ([name]) =>
+                  !fixture ||
+                  [
+                    "Dashboard",
+                    "Cleanup Queue",
+                    "Cleanup History",
+                    "Scan History",
+                  ].includes(name),
+              )
+              .map(([name, Icon]) => (
+                <button
+                  key={name}
+                  aria-current={page === name ? "page" : undefined}
+                  onClick={() => navigate(name)}
+                >
+                  <Icon />
+                  {name}
+                  {name === "Cleanup Queue" && selected > 0 && (
+                    <span className="count">{selected}</span>
+                  )}
+                </button>
+              ))}
           </section>
         ))}
       </nav>
       <div className="mt-auto">
-        <button
-          aria-current={page === "Settings" ? "page" : undefined}
-          onClick={() => navigate("Settings")}
-        >
-          <Settings />
-          Settings
-        </button>
+        {!fixture && (
+          <button
+            aria-current={page === "Settings" ? "page" : undefined}
+            onClick={() => navigate("Settings")}
+          >
+            <Settings />
+            Settings
+          </button>
+        )}
         <div className="foot">
           <ShieldCheck />
-          Read-only<span>v{version}</span>
+          {fixture ? "Fixture" : "Read-only"}
+          <span>v{version}</span>
         </div>
       </div>
     </aside>
   );
 }
 function SearchModal() {
+  const fixture = useWorkspace((s) => s.config.fixture);
   const report = useWorkspace((s) => s.report);
   const navigate = useWorkspace((s) => s.navigate);
   const [text, setText] = useState("");
@@ -131,13 +147,23 @@ function SearchModal() {
   const results = useQuery({
     queryKey: ["search", report?.id, delayed],
     queryFn: () => api.search(report!.id, delayed),
-    enabled: !!report && !!delayed,
+    enabled: !fixture && !!report && !!delayed,
   });
   const close = () => useWorkspace.setState({ search: false });
   const pages = [
     ...groups.flatMap(([, items]) => items),
     ["Settings", Settings] as const,
-  ].filter(([name]) => name.toLowerCase().includes(query.toLowerCase()));
+  ].filter(
+    ([name]) =>
+      (!fixture ||
+        [
+          "Dashboard",
+          "Cleanup Queue",
+          "Cleanup History",
+          "Scan History",
+        ].includes(name)) &&
+      name.toLowerCase().includes(query.toLowerCase()),
+  );
   return (
     <Modal title="Search DevClean" onClose={close}>
       <div className="input">
@@ -271,7 +297,7 @@ function Topbar() {
           aria-label="Change theme"
           title={"Theme: " + theme}
           onClick={changeTheme}
-          disabled={busy}
+          disabled={busy || config.fixture}
         >
           <Icon />
         </Button>
@@ -293,7 +319,7 @@ function Topbar() {
             </Button>
           </>
         ) : (
-          <Button variant="primary" onClick={scan}>
+          <Button variant="primary" onClick={() => scan()}>
             <ScanLine />
             Scan
           </Button>
@@ -420,7 +446,7 @@ export function App() {
             >
               <div className="heading">
                 <h1>{page}</h1>
-                {page === "Dashboard" && (
+                {page === "Dashboard" && !config.fixture && (
                   <Button variant="ghost" onClick={() => navigate("Settings")}>
                     <Folder />
                     {config.reapproval.length
@@ -433,6 +459,12 @@ export function App() {
                   </Button>
                 )}
               </div>
+              {config.fixture && (
+                <div className="notice">
+                  Synthetic recovery fixture · Only generated Cargo targets can
+                  move. Quarantine keeps the data on disk.
+                </div>
+              )}
               {report &&
                 page !== "Settings" &&
                 page !== "Scan History" &&

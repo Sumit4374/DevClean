@@ -2,9 +2,9 @@
 //! fixture, but cannot accept paths, renderer events or an existing database.
 use super::{
     CleanupConfirmation, CleanupOperation, CleanupOperationItem, CleanupOperationStatus as Status,
-    CleanupPlanStatus, ItemExecutionStatus as Item, LIFETIME, MAX_ENTRIES,
-    OperationFailure as Failure, OperationStorage, PlanRequest, PlanView, Planner,
-    RestoreOperation, ValidationResult, now, plan_id,
+    CleanupPlanStatus, ItemExecutionStatus as Item, MAX_ENTRIES, OperationFailure as Failure,
+    OperationStorage, PlanRequest, PlanView, Planner, RestoreOperation, ValidationResult, now,
+    plan_id,
     recovery::{self, Scope},
     validate::Inspection,
 };
@@ -16,13 +16,13 @@ use crate::{
 };
 use sha2::{Digest, Sha256};
 use std::{
-    path::Path,
     collections::HashMap,
-    time::Duration,
+    path::Path,
     sync::{
         Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
     time::Instant,
 };
 
@@ -30,8 +30,9 @@ type Result<T> = std::result::Result<T, String>;
 
 struct Pending {
     confirmation: CleanupConfirmation,
+    action_id: String,
     expires: Instant,
-    restore: Option<usize>,
+    restore: bool,
 }
 
 #[derive(Default)]
@@ -52,7 +53,15 @@ pub(super) struct Fixture {
 }
 
 fn digest(op: &CleanupOperation) -> Result<[u8; 32]> {
-    Ok(Sha256::digest(serde_json::to_vec(op).map_err(|e| e.to_string())?).into())
+    // The journal orders attempts by time and ID. The clock can move backwards
+    // between attempts, so hash that same order even before the first reload.
+    let mut ordered = op.clone();
+    ordered.restores.sort_unstable_by(|a, b| {
+        a.created_at
+            .cmp(&b.created_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    Ok(Sha256::digest(serde_json::to_vec(&ordered).map_err(|e| e.to_string())?).into())
 }
 
 impl Fixture {
@@ -65,15 +74,21 @@ impl Fixture {
             std::fs::create_dir_all(target.join("debug")).map_err(|e| e.to_string())?;
             for (name, data) in [
                 ("Cargo.toml", "[package]"),
-                ("target/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55"),
+                (
+                    "target/CACHEDIR.TAG",
+                    "Signature: 8a477f597d28d172789f06886806bc55",
+                ),
                 ("target/debug/object", "generated"),
                 ("source.rs", "unrelated"),
             ] {
-                std::fs::write(project.join(name), data).map_err(|e|e.to_string())?;
+                std::fs::write(project.join(name), data).map_err(|e| e.to_string())?;
             }
-            let fd = scanner::open_folder(&target).map_err(|e|e.to_string())?;
-            let stat = rustix::fs::fstat(&fd).map_err(|e|e.to_string())?;
-            targets.insert(target.display().to_string(), crate::identity::Identity::from(&stat));
+            let fd = scanner::open_folder(&target).map_err(|e| e.to_string())?;
+            let stat = rustix::fs::fstat(&fd).map_err(|e| e.to_string())?;
+            targets.insert(
+                target.display().to_string(),
+                crate::identity::Identity::from(&stat),
+            );
         }
         let mut db = Store::open(&scope.database())?;
         db.update_config(
@@ -90,7 +105,7 @@ impl Fixture {
 
     pub fn restart(&mut self) -> Result<()> {
         let mut db = Store::open(&self.scope.database())?;
-        db.reconcile()?;
+        db.reconcile(&self.scope)?;
         self.db = Mutex::new(db);
         self.engine = Engine::default();
         Ok(())
@@ -106,12 +121,19 @@ impl Fixture {
     pub fn change(&self, change: ConfigChange) -> Result<Config> {
         let _lease = self.lease()?;
         let path = match &change {
-            ConfigChange::SetPolicy { path, .. } | ConfigChange::RemovePolicy { path, .. } => Some(path),
+            ConfigChange::SetPolicy { path, .. } | ConfigChange::RemovePolicy { path, .. } => {
+                Some(path)
+            }
             ConfigChange::IncludeEnvironment(location) => Some(&location.path),
-            ConfigChange::ScanSettings {..} | ConfigChange::Theme(_) => None,
+            ConfigChange::ScanSettings { .. } | ConfigChange::Theme(_) => None,
             _ => return Err("Unsupported fixture configuration".into()),
         };
-        if path.is_some_and(|p| !Path::new(p).starts_with(&self.scope.root) || Path::new(p).components().any(|c| matches!(c, std::path::Component::ParentDir))) {
+        if path.is_some_and(|p| {
+            !Path::new(p).starts_with(&self.scope.root)
+                || Path::new(p)
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+        }) {
             return Err("Outside the fixture workspace".into());
         }
         let mut db = self.db.lock().unwrap();
@@ -123,28 +145,64 @@ impl Fixture {
         self.scan_with(&scanner::Control::default(), |_| {})
     }
 
-    pub fn scan_with(&self, control: &scanner::Control, progress: impl Fn(scanner::Progress) + Sync) -> Result<i64> {
+    pub fn scan_with(
+        &self,
+        control: &scanner::Control,
+        progress: impl Fn(scanner::Progress) + Sync,
+    ) -> Result<i64> {
         let _lease = self.lease()?;
-        let mut db = self.db.lock().unwrap();
-        let config = db.config()?;
+        let config = self.db.lock().unwrap().config()?;
         if config.roots != [self.scope.root.display().to_string()] {
             return Err("Only the original fixture can be scanned".into());
         }
         let report = scanner::scan(&config, control, progress)?;
-        Ok(db.save_scan(report)?.id)
+        Ok(self.db.lock().unwrap().save_scan(report)?.id)
     }
 
     pub fn plan(&self, scan_id: i64, candidate_ids: Vec<usize>) -> Result<PlanView> {
-        self.plan_with(PlanRequest { scan_id, candidate_ids }, |_| {})
+        self.plan_with(
+            PlanRequest {
+                scan_id,
+                candidate_ids,
+            },
+            |_| {},
+        )
     }
 
-    pub fn plan_with(&self, request: PlanRequest, progress: impl Fn(super::PlanProgress)) -> Result<PlanView> {
+    pub fn plan_with(
+        &self,
+        request: PlanRequest,
+        progress: impl Fn(super::PlanProgress),
+    ) -> Result<PlanView> {
         let _lease = self.lease()?;
         self.engine.planner.create(&self.db, request, progress)
     }
 
     pub fn view(&self, id: &str) -> Result<PlanView> {
         self.engine.planner.get(&self.db, id)
+    }
+
+    #[cfg(all(feature = "desktop", feature = "custom-protocol"))]
+    pub fn reopen(&self) -> Result<()> {
+        let _lease = self.lease()?;
+        if self.engine.pending.lock().unwrap().is_some() {
+            return Err("A confirmation is pending".into());
+        }
+        let mut db = Store::open(&self.scope.database())?;
+        db.reconcile(&self.scope)?;
+        *self.db.lock().unwrap() = db;
+        self.engine.planner.plans.lock().unwrap().clear();
+        Ok(())
+    }
+
+    pub fn expire_confirmation(&self) {
+        self.engine
+            .pending
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .expires = Instant::now();
     }
 
     pub fn cancel_plan(&self, id: &str) -> Result<()> {
@@ -161,7 +219,7 @@ impl Fixture {
         self.db.lock().unwrap().record(op)
     }
 
-    fn issue(&self, op: &CleanupOperation, restore: Option<usize>) -> Result<CleanupConfirmation> {
+    fn issue(&self, op: &CleanupOperation, restore: bool) -> Result<CleanupConfirmation> {
         let mut nonce = [0; 32];
         if rustix::rand::getrandom(&mut nonce, rustix::rand::GetRandomFlags::empty())
             .map_err(|e| e.to_string())?
@@ -175,6 +233,11 @@ impl Fixture {
             nonce,
         };
         *self.engine.pending.lock().unwrap() = Some(Pending {
+            action_id: if restore {
+                op.restores.last().unwrap().id.clone()
+            } else {
+                op.id.clone()
+            },
             confirmation: CleanupConfirmation {
                 operation_id: op.id.clone(),
                 digest: confirmation.digest,
@@ -194,7 +257,8 @@ impl Fixture {
         if self.engine.pending.lock().unwrap().is_some() {
             return Err("A confirmation is pending".into());
         }
-        let view = self.engine.planner.get(&self.db, plan_id)?;
+        self.engine.cancelled.store(false, Ordering::Release);
+        let view = self.view(plan_id)?;
         if !matches!(
             view.status,
             CleanupPlanStatus::Ready | CleanupPlanStatus::Rejected
@@ -232,8 +296,8 @@ impl Fixture {
                     (None, Some(Failure::Validation(failure)))
                 }
                 ValidationResult::Validated { evidence } => {
-                    let supported =
-                        evidence.project.rule == "cargo.target" && item.risk == Some(Risk::Low)
+                    let supported = evidence.project.rule == "cargo.target"
+                        && item.risk == Some(Risk::Low)
                         && item.confidence.as_deref() == Some("High");
                     (Some(evidence), (!supported).then_some(Failure::Unsupported))
                 }
@@ -275,7 +339,7 @@ impl Fixture {
             if op.items[index].status != Item::Pending {
                 continue;
             }
-            if let Err(error) = self.validate(&op, index, false) {
+            if let Err(error) = self.validate(&op, index, None) {
                 op.items[index].status = Item::Rejected;
                 op.items[index].failure = Some(error);
             }
@@ -295,7 +359,7 @@ impl Fixture {
         }
         op.status = Status::AwaitingConfirmation;
         self.persist(&op)?;
-        let confirmation = self.issue(&op, None)?;
+        let confirmation = self.issue(&op, false)?;
         Ok((op, Some(confirmation)))
     }
 
@@ -303,14 +367,19 @@ impl Fixture {
         &self,
         id: &str,
         candidate_id: usize,
-    ) -> Result<(CleanupOperation, CleanupConfirmation)> {
+    ) -> Result<(CleanupOperation, Option<CleanupConfirmation>)> {
         let _lease = self.lease()?;
         if self.engine.pending.lock().unwrap().is_some() {
             return Err("A confirmation is pending".into());
         }
         let db = self.db.lock().unwrap();
         let mut op = db.operation(id)?;
-        if !matches!(op.status, Status::Completed | Status::PartiallyCompleted) {
+        if !matches!(op.status, Status::Completed | Status::PartiallyCompleted)
+            || op
+                .restores
+                .iter()
+                .any(|r| r.completed_at.is_none() || r.status == Item::Uncertain)
+        {
             return Err("Operation requires review".into());
         }
         let item = op
@@ -332,35 +401,48 @@ impl Fixture {
             failure: None,
         });
         drop(db);
+        self.engine.cancelled.store(false, Ordering::Release);
+        let attempt = op.restores.len() - 1;
+        let index = op
+            .items
+            .iter()
+            .position(|item| item.candidate_id == candidate_id)
+            .unwrap();
+        if let Err(error) = self.validate(&op, index, Some(attempt)) {
+            failed(&mut op, index, Some(attempt), error, false);
+            op.restores[attempt].completed_at = Some(now());
+            self.persist(&op)?;
+            return Ok((op, None));
+        }
         self.persist(&op)?;
-        let confirmation = self.issue(&op, Some(candidate_id))?;
-        Ok((op, confirmation))
+        let confirmation = self.issue(&op, true)?;
+        Ok((op, Some(confirmation)))
     }
 
     pub fn cancel(&self, id: &str) -> Result<()> {
         let active = self.engine.active.lock().unwrap();
         if active.as_deref() == Some(id) {
             self.engine.cancelled.store(true, Ordering::Release);
-            let mut db = self.db.lock().unwrap();
-            let mut op = db.operation(id)?;
-            if op.completed_at.is_none() {
-                op.status = Status::Cancelling;
-                db.record(&op)?;
-            }
             return Ok(());
         }
         drop(active);
         let _lease = self.lease()?;
         let mut pending = self.engine.pending.lock().unwrap();
-        if pending
-            .as_ref()
-            .is_none_or(|p| p.confirmation.operation_id != id)
-        {
+        if pending.as_ref().is_none_or(|p| p.action_id != id) {
             return Err("No matching operation".into());
         }
-        let mut op = self.db.lock().unwrap().operation(id)?;
-        if pending.take().unwrap().restore.is_some() {
-            let restore = op.restores.last_mut().unwrap();
+        let request = pending.take().unwrap();
+        let mut op = self
+            .db
+            .lock()
+            .unwrap()
+            .operation(&request.confirmation.operation_id)?;
+        if request.restore {
+            let restore = op
+                .restores
+                .iter_mut()
+                .find(|r| r.id == request.action_id)
+                .ok_or("Missing restoration record")?;
             restore.status = Item::Cancelled;
             restore.completed_at = Some(now());
         } else {
@@ -373,6 +455,17 @@ impl Fixture {
         &self,
         confirmation: CleanupConfirmation,
         progress: impl Fn(&CleanupOperation),
+    ) -> Result<CleanupOperation> {
+        self.execute_with(confirmation, progress, |endpoints, restoring| {
+            endpoints.move_one(restoring)
+        })
+    }
+
+    pub fn execute_with(
+        &self,
+        confirmation: CleanupConfirmation,
+        progress: impl Fn(&CleanupOperation),
+        rename: impl Fn(&recovery::Endpoints, bool) -> std::result::Result<(), Failure>,
     ) -> Result<CleanupOperation> {
         let _lease = self.lease()?;
         let mut pending = self.engine.pending.lock().unwrap();
@@ -387,28 +480,50 @@ impl Fixture {
             .lock()
             .unwrap()
             .operation(&confirmation.operation_id)?;
-        if digest(&op)? != confirmation.digest || Instant::now() >= expected.expires {
-            op.status = Status::RequiresReview;
+        let restore = if expected.restore {
+            Some(
+                op.restores
+                    .iter()
+                    .position(|r| r.id == expected.action_id)
+                    .ok_or("Missing restoration record")?,
+            )
+        } else {
+            None
+        };
+        let changed = digest(&op)? != confirmation.digest;
+        if changed || Instant::now() >= expected.expires {
+            if changed {
+                op.status = Status::RequiresReview;
+            }
             op.warnings
                 .push("The confirmation is no longer valid.".into());
             op.completed_at.get_or_insert_with(now);
-            if expected.restore.is_some() {
-                let attempt = op.restores.last_mut().ok_or("Missing restoration record")?;
+            if let Some(index) = restore {
+                let attempt = &mut op.restores[index];
                 attempt.status = Item::Failed;
                 attempt.failure = Some(Failure::StalePlan);
                 attempt.completed_at = Some(now());
+            } else {
+                for item in &mut op.items {
+                    if item.status == Item::Pending {
+                        item.status = Item::Cancelled;
+                    }
+                }
+                if !changed {
+                    op.status = Status::Cancelled;
+                }
             }
             self.persist(&op)?;
             return Err("Confirmation is stale. Manual review required.".into());
         }
         self.engine.cancelled.store(false, Ordering::Release);
-        *self.engine.active.lock().unwrap() = Some(op.id.clone());
-        let result = self.run(&mut op, expected.restore, &progress);
+        *self.engine.active.lock().unwrap() = Some(expected.action_id);
+        let result = self.run(&mut op, restore, expected.expires, &progress, &rename);
         *self.engine.active.lock().unwrap() = None;
         if let Err(error) = result {
             // A failed result commit leaves only the intent on disk. Reconcile
             // before exposing more work, and never retry the filesystem call.
-            self.db.lock().unwrap().reconcile()?;
+            self.db.lock().unwrap().reconcile(&self.scope)?;
             return Err(error);
         }
         Ok(op)
@@ -418,7 +533,9 @@ impl Fixture {
         &self,
         op: &mut CleanupOperation,
         restore: Option<usize>,
+        deadline: Instant,
         progress: &impl Fn(&CleanupOperation),
+        rename: &impl Fn(&recovery::Endpoints, bool) -> std::result::Result<(), Failure>,
     ) -> Result<()> {
         let restoring = restore.is_some();
         if !restoring {
@@ -426,14 +543,16 @@ impl Fixture {
             op.status = Status::Validating;
         }
         for index in 0..op.items.len() {
-            if restore.is_some_and(|id| id != op.items[index].candidate_id) {
+            if restore
+                .is_some_and(|id| op.restores[id].candidate_id != op.items[index].candidate_id)
+            {
                 continue;
             }
             if self.engine.cancelled.load(Ordering::Acquire) {
                 break;
             }
-            if restoring {
-                op.restores.last_mut().unwrap().status = Item::Validating;
+            if let Some(attempt) = restore {
+                op.restores[attempt].status = Item::Validating;
             } else {
                 op.items[index].status = Item::Validating;
                 op.status = Status::Validating;
@@ -443,19 +562,19 @@ impl Fixture {
             if self.engine.cancelled.load(Ordering::Acquire) {
                 break;
             }
-            let result = self.validate(op, index, restoring);
+            let result = self.validate(op, index, restore);
             if let Err(error) = result {
                 if self.engine.cancelled.load(Ordering::Acquire) {
                     break;
                 }
-                failed(op, index, restoring, error, false);
-                break;
+                failed(op, index, restore, error, false);
+                continue;
             }
             if !restoring {
                 op.items[index].observed_at = now();
             }
-            if restoring {
-                op.restores.last_mut().unwrap().status = Item::IntentRecorded;
+            if let Some(attempt) = restore {
+                op.restores[attempt].status = Item::IntentRecorded;
             } else {
                 op.items[index].status = Item::IntentRecorded;
                 op.status = Status::Executing;
@@ -470,7 +589,7 @@ impl Fixture {
             }
             // Recheck after the durable write. Only the private fixture can
             // supply endpoints. A competing external writer is unsupported.
-            let (checked, config) = match self.validate(op, index, restoring) {
+            let (checked, config) = match self.validate(op, index, restore) {
                 Ok(pair) => pair,
                 Err(error) => {
                     if self.engine.cancelled.load(Ordering::Acquire) {
@@ -479,8 +598,8 @@ impl Fixture {
                         }
                         break;
                     }
-                    failed(op, index, restoring, error, false);
-                    break;
+                    failed(op, index, restore, error, false);
+                    continue;
                 }
             };
             if !restoring {
@@ -492,17 +611,24 @@ impl Fixture {
                 }
                 break;
             }
-            if let Err(error) = checked.move_one(restoring) {
-                let uncertain = matches!(error, Failure::Filesystem(_));
-                failed(op, index, restoring, error, uncertain);
+            if Instant::now() >= deadline {
+                failed(op, index, restore, Failure::StalePlan, false);
                 break;
+            }
+            if let Err(error) = rename(&checked, restoring) {
+                let uncertain = matches!(error, Failure::Filesystem(_));
+                failed(op, index, restore, error, uncertain);
+                if uncertain {
+                    break;
+                }
+                continue;
             }
             let item = &mut op.items[index];
             let evidence = item.evidence.as_ref().unwrap();
             let identity = match checked.verify_move(&config, evidence, restoring) {
                 Ok(identity) => identity,
                 Err(error) => {
-                    failed(op, index, restoring, error, true);
+                    failed(op, index, restore, error, true);
                     break;
                 }
             };
@@ -510,7 +636,10 @@ impl Fixture {
                 item.status = Item::Restored;
                 item.recovery.as_mut().unwrap().restored_at = Some(now());
                 op.storage.retained = op.storage.retained.minus(evidence.size);
-                op.restores.last_mut().unwrap().status = Item::Restored;
+                op.storage.restored += evidence.size;
+                let attempt = &mut op.restores[restore.ok_or("Missing restoration attempt")?];
+                attempt.status = Item::Restored;
+                attempt.completed_at = Some(now());
             } else {
                 item.status = Item::Moved;
                 item.recovery = Some(recovery::receipt(
@@ -523,15 +652,15 @@ impl Fixture {
             self.persist(op)?;
             progress(op);
         }
-        if restoring {
-            let attempt = op.restores.last_mut().unwrap();
+        if let Some(attempt) = restore {
+            let attempt = &mut op.restores[attempt];
             if matches!(
                 attempt.status,
                 Item::Pending | Item::Validating | Item::IntentRecorded
             ) {
                 attempt.status = Item::Cancelled;
             }
-            attempt.completed_at = Some(now());
+            attempt.completed_at.get_or_insert_with(now);
         } else {
             op.storage.free_after = self.scope.available();
             finish(op);
@@ -545,14 +674,18 @@ impl Fixture {
         &self,
         op: &CleanupOperation,
         index: usize,
-        restoring: bool,
+        restore: Option<usize>,
     ) -> std::result::Result<(recovery::Endpoints, Config), Failure> {
         let item = &op.items[index];
         let evidence = item.evidence.as_ref().ok_or(Failure::Unsupported)?;
         let original = item.path.as_deref().ok_or(Failure::OutsideFixture)?;
         if item.risk != Some(Risk::Low)
-            || evidence.files != 2 || evidence.directories != 2
-            || self.targets.get(original) != Some(&evidence.identity.object)
+            || evidence.files != 2
+            || evidence.directories != 2
+            || !self
+                .targets
+                .get(original)
+                .is_some_and(|target| target.same_object(evidence.identity.object))
             || Path::new(original) != self.scope.root.join(&evidence.identity.relative)
             || item.destination.as_deref()
                 != Some(&self.scope.destination(&op.id, item.candidate_id))
@@ -560,9 +693,9 @@ impl Fixture {
             return Err(Failure::OutsideFixture);
         }
         let mut current = None;
-        let config = if restoring {
+        let config = if let Some(attempt) = restore {
             let db = self.db.lock().unwrap();
-            let attempt = op.restores.last().ok_or(Failure::StalePlan)?;
+            let attempt = &op.restores[attempt];
             if db.policy_revision().map_err(Failure::Filesystem)? != attempt.policy_revision {
                 return Err(Failure::PolicyChanged);
             }
@@ -601,7 +734,7 @@ impl Fixture {
             cancelled: &self.engine.cancelled,
             remaining: MAX_ENTRIES,
         };
-        if restoring {
+        if restore.is_some() {
             inspection
                 .project_context(&evidence.project, Path::new(original), &evidence.identity)
                 .map_err(Failure::Validation)?;
@@ -640,7 +773,7 @@ impl Fixture {
 fn failed(
     op: &mut CleanupOperation,
     index: usize,
-    restoring: bool,
+    restore: Option<usize>,
     error: Failure,
     uncertain: bool,
 ) {
@@ -649,12 +782,12 @@ fn failed(
     } else {
         Item::Failed
     };
-    if restoring {
-        let restore = op.restores.last_mut().unwrap();
+    if let Some(attempt) = restore {
+        let restore = &mut op.restores[attempt];
         restore.status = status;
         restore.failure = Some(error.clone());
     }
-    if !restoring || uncertain {
+    if restore.is_none() || uncertain {
         op.items[index].status = status;
         op.items[index].failure = Some(error);
     }

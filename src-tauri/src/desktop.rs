@@ -5,7 +5,7 @@ use crate::{
     session::{Sessions, Update},
     storage::{ConfigChange, History, Page, PageRequest, PolicyKind, Store},
 };
-use gio::prelude::FileExt;
+use gio::prelude::{AppInfoExt, FileExt};
 use std::{
     path::Path,
     sync::{Arc, Mutex},
@@ -92,6 +92,31 @@ async fn configuration(state: State<'_, App>) -> Result<Config> {
 #[tauri::command]
 async fn snapshot(state: State<'_, App>, scan: Option<i64>) -> Result<Option<Summary>> {
     state.query(move |db| db.summary(scan)).await
+}
+#[tauri::command]
+async fn compare_cleanup(
+    state: State<'_, App>,
+    request: PlanRequest,
+    current_scan: i64,
+) -> Result<crate::cleanup::Comparison> {
+    state
+        .query(move |db| db.compare_cleanup(request, current_scan))
+        .await
+}
+#[tauri::command]
+async fn open_candidate(state: State<'_, App>, plan_id: String, candidate_id: usize) -> Result<()> {
+    let db = state.db.clone();
+    let planner = state.planner.clone();
+    tokio::task::spawn_blocking(move || {
+        let path = planner.location(&db, &plan_id, candidate_id)?;
+        let manager = gio::AppInfo::default_for_type("inode/directory", false)
+            .ok_or("No default file manager is configured.")?;
+        manager
+            .launch(&[gio::File::for_path(path)], gio::AppLaunchContext::NONE)
+            .map_err(|e| format!("Could not open the folder: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 async fn cleanup_history(state: State<'_, App>) -> Result<Vec<crate::cleanup::CleanupOperation>> {
@@ -472,6 +497,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             configuration,
             cleanup_history,
+            compare_cleanup,
+            open_candidate,
             create_cleanup_plan,
             get_cleanup_plan,
             cleanup_plan_status,

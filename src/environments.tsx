@@ -322,7 +322,7 @@ export function Environments({ models = false }: { models?: boolean }) {
                 discovery.isFetching ||
                 !!config.reapproval.length
               }
-              onClick={scan}
+              onClick={() => scan()}
             >
               <ScanLine />
               {models

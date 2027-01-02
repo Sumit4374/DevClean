@@ -12,10 +12,9 @@ import {
 import { Button, Modal, ReadOnly, Space } from "./ui";
 import { useWorkspace } from "./state";
 
-// The desktop supplies no actions. Only UI fixtures supply a controller,
-// which owns authorization and publishes subsequent operation snapshots.
+// Only the isolated test desktop supplies actions. Native consent remains in Rust.
 interface FixtureActions {
-  confirm: () => void;
+  confirm?: () => void;
   cancel: (id: string) => void;
   restore: (operationId: string, candidateId: number) => void;
 }
@@ -54,6 +53,7 @@ function FailureText({ failure }: { failure: OperationFailure }) {
     collision: "The destination is occupied. Existing files were preserved.",
     permissionDenied: "Access denied.",
     crossDevice: "The destination is on a different filesystem.",
+    diskFull: "The filesystem reported insufficient space.",
     identityChanged: "The object or its parent changed.",
     interrupted:
       "Interrupted. Check both locations before taking further action.",
@@ -76,6 +76,18 @@ export function ConfirmationDetails({
   const index = useWorkspace((s) => s.index);
   const report = useWorkspace((s) => s.report);
   const { plan } = view;
+  const fixture = useWorkspace((s) => s.config.fixture);
+  const run = useWorkspace((s) => s.runFixture);
+  const enabled =
+    fixture &&
+    view.status === "ready" &&
+    plan.items.every(
+      (item) =>
+        item.result.status === "validated" &&
+        item.result.evidence?.project.rule === "cargo.target" &&
+        item.risk === "Low" &&
+        item.confidence === "High",
+    );
   return (
     <section className="mt-4">
       <h2>Review confirmation · {plan.items.length} selected</h2>
@@ -84,8 +96,11 @@ export function ConfirmationDetails({
         estimated for validated items
       </p>
       <p>
-        {unavailable} Quarantine would retain the data on the same filesystem.
-        Restoration would require a verified object and a vacant original path.
+        {fixture
+          ? "Native confirmation is required for the entire selection."
+          : unavailable}{" "}
+        Quarantine retains the data on the same filesystem. Restoration would
+        require a verified object and a vacant original path.
       </p>
       {plan.items.map((item) => {
         const candidate =
@@ -126,13 +141,24 @@ export function ConfirmationDetails({
       })}
       <div className="flex flex-wrap gap-2">
         <Button onClick={onBack}>Back to preview</Button>
-        <Button disabled>Confirm move</Button>
+        <Button
+          disabled={!enabled}
+          onClick={() => run({ kind: "move", planId: plan.id })}
+        >
+          Confirm move
+        </Button>
       </div>
     </section>
   );
 }
 
-function Accounting({ storage }: { storage: CleanupOperation["storage"] }) {
+function Accounting({
+  storage,
+  uncertain,
+}: {
+  storage: CleanupOperation["storage"];
+  uncertain: boolean;
+}) {
   const units = useWorkspace((s) => s.config.settings.units);
   const { freeBefore, freeAfter } = storage;
   const difference =
@@ -154,7 +180,18 @@ function Accounting({ storage }: { storage: CleanupOperation["storage"] }) {
         </div>
         <div>
           <small>Retained in quarantine</small>
-          <Space size={storage.retained} />
+          {uncertain ? "Unknown" : <Space size={storage.retained} />}
+        </div>
+        <div>
+          <small>Restored</small>
+          <Space
+            size={
+              storage.restored ?? {
+                allocated: storage.moved.allocated - storage.retained.allocated,
+                apparent: storage.moved.apparent - storage.retained.apparent,
+              }
+            }
+          />
         </div>
       </div>
       <p>
@@ -188,7 +225,15 @@ export function OperationCard({
   );
   const uncertain =
     status === "requiresReview" ||
-    items.some((item) => item.status === "uncertain");
+    items.some(
+      (item) =>
+        item.status === "uncertain" ||
+        (item.status === "intentRecorded" && !actions),
+    ) ||
+    operation.restores?.some(
+      (attempt) =>
+        attempt.status === "uncertain" || attempt.completedAt == null,
+    );
   const complete = items.filter(
     (item) =>
       !["pending", "validating", "intentRecorded"].includes(item.status),
@@ -200,7 +245,11 @@ export function OperationCard({
       item.recovery &&
       !item.recovery.restoredAt,
   );
-  const recoverable = !uncertain && !active && !pending;
+  const recoverable =
+    !uncertain &&
+    !active &&
+    !pending &&
+    ["completed", "partiallyCompleted"].includes(status);
   return (
     <section className="panel p-5 break-words">
       <h2>
@@ -226,7 +275,7 @@ export function OperationCard({
       {operation.warnings.map((warning) => (
         <p key={warning}>{warning}</p>
       ))}
-      <Accounting storage={operation.storage} />
+      <Accounting storage={operation.storage} uncertain={!!uncertain} />
       {items.map((item) => (
         <div key={item.candidateId} className="candidate">
           <strong>{item.path ?? "Candidate " + item.candidateId}</strong>
@@ -265,7 +314,7 @@ export function OperationCard({
           {attempt.failure && <FailureText failure={attempt.failure} />}
         </div>
       ))}
-      {pending && actions && (
+      {pending && actions?.confirm && (
         <label className="flex items-center">
           <input
             type="checkbox"
@@ -280,10 +329,10 @@ export function OperationCard({
         <div className="flex flex-wrap gap-2 mt-3">
           {pending && (
             <Button
-              disabled={!actions || !confirmed || uncertain}
+              disabled={!actions?.confirm || !confirmed || uncertain}
               onClick={() => {
                 setConfirmed(false);
-                actions?.confirm();
+                actions?.confirm?.();
               }}
             >
               Confirm move
@@ -325,7 +374,60 @@ export function OperationCard({
   );
 }
 
+export function RecoveryProgress() {
+  const op = useWorkspace((s) => s.recovery);
+  const [cancelling, setCancelling] = useState(false);
+  if (!op || op === "starting")
+    return <p role="status">Preparing operation…</p>;
+  const restore = op.restores?.find((attempt) => attempt.completedAt == null);
+  const completed = op.items.filter((item) =>
+    ["moved", "failed", "uncertain", "cancelled"].includes(item.status),
+  ).length;
+  return (
+    <section className="panel p-4">
+      <p role="status">
+        {restore
+          ? "Restoration · " +
+            (restore.status === "pending"
+              ? labels.awaitingConfirmation
+              : labels[restore.status])
+          : labels[op.status]}
+      </p>
+      {!restore && (
+        <progress
+          aria-label="Operation progress"
+          value={completed}
+          max={op.items.length}
+          className="w-full"
+        />
+      )}
+      {op.items.map((item) => (
+        <p key={item.candidateId}>
+          {item.path} · {labels[item.status]}
+        </p>
+      ))}
+      <Button
+        disabled={cancelling}
+        onClick={async () => {
+          setCancelling(true);
+          try {
+            await api.cancelFixture(restore?.id ?? op.id);
+          } catch (e) {
+            useWorkspace.setState({ error: String(e) });
+          }
+        }}
+      >
+        {cancelling ? "Cancelling…" : "Cancel operation"}
+      </Button>
+    </section>
+  );
+}
+
 export function CleanupHistory() {
+  const fixture = useWorkspace((s) => s.config.fixture);
+  const recovery = useWorkspace((s) => s.recovery);
+  const run = useWorkspace((s) => s.runFixture);
+  const busy = useWorkspace((s) => s.busy);
   const history = useQuery({
     queryKey: ["cleanup-history"],
     queryFn: api.cleanupHistory,
@@ -336,16 +438,52 @@ export function CleanupHistory() {
       <div className="panel p-5">
         <ReadOnly />
         <p>
-          {unavailable} Cleanup history is kept separately from scan history.
+          {fixture
+            ? "Recovery receipts belong to this temporary workspace. Closing the test discards the fixture."
+            : unavailable}{" "}
+          Cleanup history is kept separately from scan history.
         </p>
+        {fixture && (
+          <Button
+            disabled={!!recovery || busy}
+            onClick={async () => {
+              try {
+                await api.reopenFixture();
+                await history.refetch();
+                useWorkspace.setState({ message: "Fixture journal reopened." });
+              } catch (error) {
+                useWorkspace.setState({ error: String(error) });
+              }
+            }}
+          >
+            Reopen journal
+          </Button>
+        )}
       </div>
+      {recovery && <RecoveryProgress />}
       {history.isPending && <p role="status">Loading cleanup history…</p>}
       {history.isError && <p role="alert">{String(history.error)}</p>}
       {history.data?.length === 0 && (
         <div className="panel empty">No cleanup operations recorded.</div>
       )}
       {history.data?.map((op) => (
-        <OperationCard key={op.id} operation={op} />
+        <OperationCard
+          key={op.id}
+          operation={op}
+          actions={
+            fixture &&
+            !busy &&
+            !recovery &&
+            !history.isError &&
+            !history.isFetching
+              ? {
+                  cancel: (id) => void api.cancelFixture(id),
+                  restore: (operationId, candidateId) =>
+                    void run({ kind: "restore", operationId, candidateId }),
+                }
+              : undefined
+          }
+        />
       ))}
     </>
   );

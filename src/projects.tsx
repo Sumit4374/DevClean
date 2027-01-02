@@ -11,6 +11,12 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import { PlanPreview } from "./cleanup";
+import {
+  Guidance,
+  ProjectGuidance,
+  Verification,
+  VerifyActions,
+} from "./guidance";
 import { useWorkspace } from "./state";
 import { useDebounce } from "./use-debounce";
 import { useShallow } from "zustand/react/shallow";
@@ -125,6 +131,7 @@ function ProjectDetails({ project: p }: { project: Project }) {
         Protection blocks review selection. Exclusions apply to the next scan.
       </small>
       <h2 className="mt-5">Cleanup candidates</h2>
+      <ProjectGuidance project={p} />
       {candidates.length ? (
         candidates.map((c) => <CandidateCard item={c} key={c.id} />)
       ) : (
@@ -251,9 +258,15 @@ export function Projects() {
   );
 }
 function CandidateCard({ item: c }: { item: Candidate }) {
+  const fixture = useWorkspace((s) => s.config.fixture);
   const select = useWorkspace((s) => s.select);
   const selected = useWorkspace((s) => s.selected.has(c.id));
-  const locked = blocked(c);
+  const locked =
+    blocked(c) ||
+    (!!fixture &&
+      (c.rule !== "cargo.target" ||
+        c.risk !== "Low" ||
+        c.confidence !== "High"));
   return (
     <div className="candidate">
       <div className="flex items-center gap-3">
@@ -292,9 +305,13 @@ function CandidateCard({ item: c }: { item: Candidate }) {
         Plan-eligible estimate <Space size={c.planEligible ?? c.estimate} />
       </p>
       {c.planReason && <p>{c.planReason}</p>}
-      <p>
-        <b>Restore</b> {c.restore}
-      </p>
+      {fixture ? (
+        <p>
+          <b>Restore</b> {c.restore}
+        </p>
+      ) : (
+        <Guidance item={c} />
+      )}
       <small>
         {c.ecosystem} · {c.rule} · {c.confidence} confidence
       </small>
@@ -307,6 +324,12 @@ export function Artifacts({ page }: { page: string }) {
   const select = useWorkspace((s) => s.select);
   const selected = useWorkspace((s) => s.selected);
   const [detailId, setDetail] = useState<number | null>(null);
+  const [preview, setPreview] = useState(false);
+  const candidateIds = useMemo(
+    () => (detailId === null ? [] : [detailId]),
+    [detailId],
+  );
+  const busy = useWorkspace((s) => s.busy);
   const detail = useWorkspace((s) =>
     detailId === null ? undefined : s.index.candidates.get(detailId),
   );
@@ -347,6 +370,7 @@ export function Artifacts({ page }: { page: string }) {
             />
             <button
               className="row min-w-0 flex-1"
+              aria-label={"Review candidate " + c.path}
               onClick={() => setDetail(c.id)}
             >
               <span className="flex-1 min-w-0 text-left">
@@ -360,15 +384,35 @@ export function Artifacts({ page }: { page: string }) {
           </div>
         )}
       />
-      {detail && (
-        <Modal title="Artifact details" onClose={() => setDetail(null)}>
-          <CandidateCard item={detail} />
-        </Modal>
+      {detail && preview ? (
+        <PlanPreview
+          scanId={report.id}
+          candidateIds={candidateIds}
+          onClose={() => setPreview(false)}
+        />
+      ) : (
+        detail && (
+          <Modal title="Artifact details" onClose={() => setDetail(null)}>
+            <CandidateCard item={detail} />
+            <Button
+              disabled={busy || blocked(detail) || !!detail.planIssue}
+              onClick={() => setPreview(true)}
+            >
+              Validate cleanup
+            </Button>
+          </Modal>
+        )
       )}
     </>
   );
 }
 export function Queue() {
+  const comparison = useWorkspace((s) => s.comparison);
+  const historical = useWorkspace((s) => s.historical);
+  const scan = useWorkspace((s) => s.scan);
+  const busy = useWorkspace((s) => s.busy);
+  const fixture = useWorkspace((s) => s.config.fixture);
+  const recovery = useWorkspace((s) => s.recovery);
   const report = useWorkspace((s) => s.report);
   const selected = useWorkspace((s) => s.selected);
   const navigate = useWorkspace((s) => s.navigate);
@@ -381,6 +425,17 @@ export function Queue() {
   const [preview, setPreview] = useState(false);
   const candidateIds = useMemo(() => items.map((item) => item.id), [items]);
   if (!report) return <Empty />;
+  if (comparison) return <Verification comparison={comparison} />;
+  if (fixture && historical)
+    return (
+      <section className="panel p-5">
+        <h2>Scan {report.id} predates the operation</h2>
+        <p>Refresh the fixture before selecting targets again.</p>
+        <Button disabled={busy || !!recovery} onClick={() => scan()}>
+          Refresh fixture
+        </Button>
+      </section>
+    );
 
   return (
     <>
@@ -392,21 +447,42 @@ export function Queue() {
               {items.length} selected · <Space size={total(items)} /> detected
             </h2>
             <p>
-              Plan-eligible estimate <Space size={estimate} /> · DevClean cannot
-              move or delete files in this build.
+              Plan-eligible estimate <Space size={estimate} /> ·{" "}
+              {fixture
+                ? "Only synthetic Cargo targets can move to quarantine. No space is freed."
+                : "DevClean cannot move or delete files in this build."}
             </p>
             {!items.length && <p>Select artifacts below to build a preview.</p>}
             {items.length > 128 && <p>Select up to 128 artifacts per plan.</p>}
           </div>
           <Button
             variant="primary"
-            disabled={!items.length || items.length > 128}
+            disabled={!items.length || items.length > 128 || !!recovery || busy}
             onClick={() => setPreview(true)}
           >
-            Dry-run preview
+            {fixture ? "Dry-run preview" : "Validate cleanup"}
           </Button>
         </div>
       </div>
+      {!fixture && items.length > 0 && items.length <= 128 && (
+        <section className="panel p-4">
+          <h2>After manual cleanup</h2>
+          <p>
+            Compare the selected paths from scan {report.id} with a newer scan.
+            Keep this selection until verification.
+          </p>
+          {items.some((c) => c.planIssue) ? (
+            <p>
+              Remove blocked candidates from the selection before verifying.
+            </p>
+          ) : (
+            <VerifyActions
+              key={report.id + ":" + candidateIds.join(",")}
+              selection={{ scanId: report.id, candidateIds }}
+            />
+          )}
+        </section>
+      )}
       {items.length > 0 && (
         <div className="panel p-4">
           {items.map((c) => (
@@ -415,16 +491,33 @@ export function Queue() {
         </div>
       )}
       <h2>Available artifacts</h2>
-      <div className="flex gap-3">
-        {(["Dependencies", "Build Artifacts", "Tool Caches"] as const).map(
-          (page) => (
-            <Button key={page} onClick={() => navigate(page)}>
-              {page}
-              <ArrowUpRight />
-            </Button>
-          ),
-        )}
-      </div>
+      {fixture && (
+        <div className="panel p-4">
+          {report.candidates
+            .filter((c) => !selected.has(c.id))
+            .map((c) => (
+              <CandidateCard item={c} key={c.id} />
+            ))}
+          {!report.candidates.length && (
+            <p>
+              No Cargo targets in this scan. Check Cleanup History for recovery
+              receipts.
+            </p>
+          )}
+        </div>
+      )}
+      {!fixture && (
+        <div className="flex gap-3">
+          {(["Dependencies", "Build Artifacts", "Tool Caches"] as const).map(
+            (page) => (
+              <Button key={page} onClick={() => navigate(page)}>
+                {page}
+                <ArrowUpRight />
+              </Button>
+            ),
+          )}
+        </div>
+      )}
       {preview && items.length > 0 && (
         <PlanPreview
           key={report.id}

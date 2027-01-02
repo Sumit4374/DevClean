@@ -15,6 +15,7 @@ import {
 } from "./model";
 import { OperationCard } from "./operations";
 import { PlanPreview } from "./cleanup";
+import { Guidance, ProjectGuidance } from "./guidance";
 import { client, useWorkspace } from "./state";
 
 const zero = { allocated: 0, apparent: 0 };
@@ -565,6 +566,126 @@ it("shows observation age and the backend reason for an unverifiable observation
     "estimated reclaimable",
   );
 });
+it("limits recommendations to validated evidence and explains ecosystem risks", async () => {
+  await screen.findByText("Welcome to DevClean");
+  const item = summary.candidates[0];
+  const cards = render(<Guidance item={item} validated />);
+  expect(screen.getByText(/local patches/)).toBeTruthy();
+  cards.rerender(
+    <Guidance
+      item={{ ...item, rule: "cargo.target", risk: "Protected" }}
+      validated
+    />,
+  );
+  expect(screen.getByText(/Keep this artifact/)).toBeTruthy();
+  expect(screen.queryByText(/Cargo can rebuild/)).toBeNull();
+  cards.rerender(
+    <Guidance
+      item={{ ...item, rule: "cargo.target", confidence: "Medium" }}
+      validated
+    />,
+  );
+  expect(screen.queryByText(/Cargo can rebuild/)).toBeNull();
+  cards.rerender(
+    <Guidance item={{ ...item, rule: "python.venv", risk: "High" }} />,
+  );
+  expect(screen.getByText(/installed environment/)).toBeTruthy();
+  cards.rerender(
+    <ProjectGuidance project={{ ecosystems: ["Go", "Gradle", "Flutter"] }} />,
+  );
+  expect(screen.getByText(/Go builds/)).toBeTruthy();
+  expect(screen.getByText(/Android projects/)).toBeTruthy();
+  expect(screen.getByText(/flutter pub get/)).toBeTruthy();
+});
+
+it("opens only by plan and candidate ID and copies the displayed path on explicit request", async () => {
+  await screen.findByText("Welcome to DevClean");
+  const open = vi.spyOn(api, "openCandidate").mockResolvedValue();
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  render(<PlanPreview scanId={1} candidateIds={[1]} onClose={() => {}} />);
+  fireEvent.click(await screen.findByText("Open location"));
+  expect(open).toHaveBeenCalledWith("plan-1-1", 1);
+  expect(writeText).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Copy path"));
+  await screen.findByText("Path copied.");
+  expect(writeText).toHaveBeenCalledWith(summary.candidates[0].path);
+  writeText.mockRejectedValueOnce("Access denied");
+  fireEvent.click(screen.getByText("Copy path"));
+  expect(
+    ((await screen.findByLabelText("Candidate path")) as HTMLInputElement)
+      .value,
+  ).toBe(summary.candidates[0].path);
+});
+
+it("keeps a verification selection on cancellation and failure and compares only a completed rescan", async () => {
+  await screen.findByText("Welcome to DevClean");
+  useWorkspace.getState().show(summary);
+  useWorkspace.setState({
+    config: { ...initialConfig, roots: summary.roots },
+    page: "Cleanup Queue",
+  });
+  useWorkspace.getState().select(1);
+  const compare = vi.spyOn(api, "compare").mockResolvedValue({
+    previousScan: 1,
+    currentScan: 2,
+    previous: size,
+    current: zero,
+    reduction: size,
+    items: [
+      {
+        path: summary.candidates[0].path,
+        previous: size,
+        current: zero,
+        status: "missing",
+      },
+    ],
+    volumes: [{ root: summary.roots[0], previous: 4096, current: 3072 }],
+  });
+  const started = {
+    session: "verify",
+    sequence: 0,
+    phase: "running" as const,
+    snapshot: null,
+    error: null,
+    progress: null,
+  };
+  vi.mocked(api.scan).mockResolvedValue(started);
+  for (const phase of ["cancelled", "failed"] as const) {
+    vi.mocked(api.status).mockResolvedValue({
+      ...started,
+      phase,
+      sequence: 1,
+      error: phase === "failed" ? "Scan failed" : null,
+    });
+    fireEvent.click(await screen.findByText("Rescan and verify"));
+    await screen.findByText(
+      phase === "failed" ? "Scan failed" : /Scan cancelled/,
+    );
+    expect(compare).not.toHaveBeenCalled();
+    expect(useWorkspace.getState().selected.has(1)).toBe(true);
+    expect(useWorkspace.getState().verification).toBeNull();
+  }
+  vi.mocked(api.status).mockResolvedValue({
+    ...started,
+    phase: "completed",
+    sequence: 1,
+    snapshot: 2,
+  });
+  vi.mocked(api.snapshot).mockResolvedValue({
+    ...summary,
+    id: 2,
+    candidates: [],
+  });
+  fireEvent.click(screen.getByText("Rescan and verify"));
+  await screen.findByText(/Verification · Scan 1 to 2/);
+  expect(compare).toHaveBeenCalledWith({ scanId: 1, candidateIds: [1] }, 2);
+  expect(screen.getByText(/Observed storage reduction/).textContent).toContain(
+    "2 KiB",
+  );
+  expect(screen.getByText(/−1 KiB/)).toBeTruthy();
+});
+
 it("opens without scanning and handles a cancelled folder picker", async () => {
   vi.spyOn(api, "choose").mockResolvedValue(initialConfig);
   await screen.findByText("Welcome to DevClean");
@@ -592,7 +713,7 @@ it("previews a selection and removes it when protection changes", async () => {
   await screen.findByText("2 files scanned");
   useWorkspace.getState().select(1);
   fireEvent.click(screen.getByText("Cleanup Queue"));
-  fireEvent.click(await screen.findByText("Dry-run preview"));
+  fireEvent.click(await screen.findByText("Validate cleanup"));
   await screen.findByText("npm ci", { selector: "code" });
   expect(api.createPlan).toHaveBeenCalledWith(1, [1]);
   expect(screen.getByRole("dialog").textContent).toContain("Validated (1)");
@@ -699,7 +820,7 @@ it("keeps high-risk storage out of the dashboard and preview estimates", async (
   ).toContain("0 B");
   useWorkspace.getState().select(1);
   fireEvent.click(screen.getByText("Cleanup Queue"));
-  fireEvent.click(await screen.findByText("Dry-run preview"));
+  fireEvent.click(await screen.findByText("Validate cleanup"));
   await screen.findByText("Manual review required");
   expect(screen.getByRole("dialog").textContent).toContain(
     "0 B estimated reclaimable",
@@ -742,6 +863,69 @@ function operation(): CleanupOperation {
     ],
   };
 }
+
+it("blocks restoration and hides retained bytes while a restore intent is unresolved", async () => {
+  const op = operation();
+  op.status = "completed";
+  op.completedAt = 2;
+  op.items[0].status = "moved";
+  op.items[0].recovery = {
+    path: "/tmp/fixture/quarantine",
+    verifiedAt: 2,
+    restoredAt: null,
+  };
+  op.restores = [
+    {
+      id: "restore-1",
+      operationId: op.id,
+      candidateId: 2,
+      originalPath: "/tmp/fixture/atlas/target",
+      recoveryPath: "/tmp/fixture/quarantine",
+      policyRevision: 1,
+      createdAt: 3,
+      completedAt: null,
+      status: "intentRecorded",
+      failure: null,
+    },
+  ];
+  await screen.findByText("Welcome to DevClean");
+  render(
+    <OperationCard
+      operation={op}
+      actions={{ confirm: vi.fn(), cancel: vi.fn(), restore: vi.fn() }}
+    />,
+  );
+  expect(screen.getByText(/Outcome uncertain/)).toBeTruthy();
+  expect(screen.getByText("Unknown")).toBeTruthy();
+  expect(screen.queryByText("Review restoration")).toBeNull();
+});
+
+it("keeps fixture commands behind the test configuration and requests native approval by plan ID", async () => {
+  const request = vi
+    .spyOn(api, "fixtureOperation")
+    .mockResolvedValue(operation());
+  vi.spyOn(api, "fixtureProgress").mockResolvedValue(() => {});
+  await screen.findByText("Welcome to DevClean");
+  await useWorkspace.getState().runFixture({ kind: "move", planId: "plan-1" });
+  expect(request).not.toHaveBeenCalled();
+  const view = preview();
+  const item = view.plan.items[0];
+  item.risk = "Low";
+  item.confidence = "High";
+  item.result = {
+    status: "validated",
+    evidence: { project: { path: "/tmp/fixture", rule: "cargo.target" } },
+  };
+  vi.mocked(api.createPlan).mockResolvedValue(view);
+  useWorkspace.setState({ config: { ...initialConfig, fixture: true } });
+  render(<PlanPreview scanId={1} candidateIds={[1]} onClose={() => {}} />);
+  fireEvent.click(await screen.findByText("Review confirmation"));
+  expect(request).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Confirm move"));
+  await screen.findByText("Reopen journal");
+  expect(request).toHaveBeenCalledWith({ kind: "move", planId: view.plan.id });
+  expect(request).toHaveBeenCalledTimes(1);
+});
 
 it("requires explicit confirmation and a fixture controller before a move", async () => {
   await screen.findByText("Welcome to DevClean");

@@ -76,6 +76,37 @@ impl Scope {
         stat.f_bavail.checked_mul(stat.f_frsize)
     }
 
+    pub fn observation(
+        &self,
+        config: &Config,
+        id: &str,
+        item: &super::CleanupOperationItem,
+    ) -> String {
+        let endpoints = item
+            .evidence
+            .as_ref()
+            .and_then(|e| self.endpoints(config, e, id, item.candidate_id).ok());
+        let Some(endpoints) = endpoints else {
+            return "Recovery locations could not be verified.".into();
+        };
+        let expected = item.evidence.as_ref().unwrap().identity.object;
+        let describe = |parent: &OwnedFd, name: &str| match fs::statat(
+            parent,
+            name,
+            AtFlags::SYMLINK_NOFOLLOW,
+        ) {
+            Err(Errno::NOENT) => "absent",
+            Err(_) => "unavailable",
+            Ok(stat) if expected.same_object(Identity::from(&stat)) => "matching object",
+            Ok(_) => "different object",
+        };
+        format!(
+            "Restart observation · Original {} · Quarantine {}. Manual review required.",
+            describe(&endpoints.parent, "target"),
+            describe(&endpoints.vault, &endpoints.name)
+        )
+    }
+
     pub fn endpoints(
         &self,
         config: &Config,
@@ -136,11 +167,12 @@ impl Scope {
     }
 }
 
-fn failure(error: Errno) -> Failure {
+pub(super) fn failure(error: Errno) -> Failure {
     match error {
         Errno::EXIST | Errno::NOTEMPTY => Failure::Collision,
         Errno::ACCESS | Errno::PERM | Errno::ROFS => Failure::PermissionDenied,
         Errno::XDEV => Failure::CrossDevice,
+        Errno::NOSPC => Failure::DiskFull,
         Errno::NOENT | Errno::NOTDIR | Errno::LOOP => Failure::IdentityChanged,
         _ => Failure::Filesystem(error.to_string()),
     }

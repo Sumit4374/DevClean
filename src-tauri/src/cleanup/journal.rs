@@ -125,7 +125,7 @@ impl Store {
         tx.commit().map_err(|e| e.to_string())
     }
 
-    pub(super) fn reconcile(&mut self) -> Result<()> {
+    pub(super) fn reconcile(&mut self, scope: &super::recovery::Scope) -> Result<()> {
         use super::{
             CleanupOperationStatus as Status, ItemExecutionStatus as Item, OperationFailure,
         };
@@ -153,6 +153,9 @@ impl Store {
             }
             for restore in op.restores.iter_mut().filter(|r| r.completed_at.is_none()) {
                 restore.completed_at = Some(super::now());
+                if restore.status == Item::Restored {
+                    continue;
+                }
                 restore.failure = Some(OperationFailure::Interrupted);
                 if restore.status == Item::IntentRecorded {
                     restore.status = Item::Uncertain;
@@ -170,6 +173,12 @@ impl Store {
             }
             if uncertain {
                 op.status = Status::RequiresReview;
+                let config = self.config()?;
+                for item in &mut op.items {
+                    if item.status == Item::Uncertain {
+                        item.warnings.push(scope.observation(&config, &op.id, item));
+                    }
+                }
                 op.warnings.push(
                     "Interrupted after recording an intention. Inspect both paths manually.".into(),
                 );

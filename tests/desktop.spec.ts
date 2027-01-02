@@ -175,6 +175,16 @@ async function start(page: import("@playwright/test").Page, wide = false) {
                   throw Error("Expected only scan and candidate IDs");
                 preview.plan.id = "plan-1-" + ++planSequence;
                 return preview;
+              case "open_candidate":
+                if (
+                  JSON.stringify(args) !==
+                  JSON.stringify({
+                    planId: preview.plan.id,
+                    candidateId: candidate.id,
+                  })
+                )
+                  throw Error("Unexpected location request");
+                return;
               case "get_cleanup_plan":
                 if (args.id !== preview.plan.id) throw Error("Stale plan ID");
                 return preview;
@@ -304,17 +314,21 @@ test("browse a scan and preview a candidate with the desktop IPC boundary mocked
   await page.getByRole("button", { name: "Dependencies", exact: true }).click();
   await page.getByRole("checkbox").check();
   await page.getByText("Review queue (1)").click();
-  await page.getByText("Dry-run preview").click();
+  await page.getByText("Validate cleanup").click();
   await expect(page.getByRole("dialog")).toContainText("npm ci");
   await expect(page.getByRole("dialog")).toContainText("Validated (1)");
-  await page.getByText("Review confirmation").click();
+  await expect(page.getByText("Open location")).toBeVisible();
+  await expect(page.getByText("Copy path")).toBeVisible();
+  await page.getByText("Open location").click();
+  await expect(
+    page.getByText("Folder sent to the file manager."),
+  ).toBeVisible();
   await expect(page.getByRole("dialog")).toContainText(
     "/tmp/sample/node_modules",
   );
-  await expect(
-    page.getByRole("button", { name: "Confirm move" }),
-  ).toBeDisabled();
-  await page.getByText("Back to preview").click();
+  await expect(page.getByRole("button", { name: "Confirm move" })).toHaveCount(
+    0,
+  );
   await page.getByText("Cancel plan").click();
   await expect(page.getByRole("dialog")).toContainText("Plan cancelled");
   await page.getByText("Revalidate").click();
@@ -399,6 +413,44 @@ test("container discovery keeps filesystem results independent and waits for man
   await expect(page.getByText("12 files scanned")).toBeVisible();
   expect(errors).toEqual([]);
 });
+test("major screens remain accessible in both themes at the minimum window size", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 920, height: 620 });
+  const errors = await start(page);
+  const screens = [
+    "Dashboard",
+    "Storage Explorer",
+    "Projects",
+    "Dependencies",
+    "Build Artifacts",
+    "Tool Caches",
+    "Developer Environments",
+    "AI Models",
+    "Containers",
+    "Cleanup Queue",
+    "Cleanup History",
+    "Scan History",
+    "Settings",
+  ];
+  for (const theme of ["dark", "light"]) {
+    if (theme === "light")
+      await page.getByRole("button", { name: "Change theme" }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    for (const name of screens) {
+      await page.getByRole("button", { name, exact: true }).click();
+      const screen = page.getByRole("main", { name, exact: true });
+      await expect(screen).toBeVisible();
+      await expect(
+        screen.locator("button", {
+          hasText: /Confirm move|Confirm restoration/,
+        }),
+      ).toHaveCount(0);
+    }
+  }
+  expect(errors).toEqual([]);
+});
+
 test("the minimum desktop window keeps the version visible and supports keyboard navigation", async ({
   page,
 }) => {

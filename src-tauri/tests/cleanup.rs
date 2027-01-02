@@ -105,6 +105,132 @@ fn rejected(view: &PlanView, index: usize, expected: Failure) {
 }
 
 #[test]
+fn location_requires_a_current_verified_item_and_rechecks_the_subtree() {
+    let f = Fixture::new();
+    let scan = f.scan();
+    let target = f.id(scan, "cargo.target");
+    let other = f.id(scan, "python.venv");
+    let view = f.plan(scan, &[target, other]);
+    let open = |id| f.planner.location(&f.db, &view.plan.id, id);
+    assert_eq!(open(target).unwrap(), f.target.to_str().unwrap());
+    assert!(open(other).is_err());
+    assert!(open(usize::MAX).is_err());
+    fs::write(f.target.join("debug/a"), "changed").unwrap();
+    assert!(open(target).is_err());
+    assert_eq!(f.status(&view), Status::Invalidated);
+    assert!(open(target).is_err());
+    let fresh = f.plan(f.scan(), &[target]);
+    f.planner.cancel(&f.db, &fresh.plan.id).unwrap();
+    assert!(f.planner.location(&f.db, &fresh.plan.id, target).is_err());
+}
+
+#[test]
+fn verification_tracks_missing_changed_and_recreated_directories_across_scans() {
+    let f = Fixture::new();
+    let before = f.scan();
+    let id = f.id(before, "cargo.target");
+    let compare = |current| {
+        f.db.lock()
+            .unwrap()
+            .compare_cleanup(
+                PlanRequest {
+                    scan_id: before,
+                    candidate_ids: vec![id, id],
+                },
+                current,
+            )
+            .unwrap()
+    };
+    let same = compare(f.scan());
+    assert_eq!(same.items.len(), 1);
+    assert_eq!(same.items[0].status, "unchanged");
+    assert_eq!(same.reduction, Some(Size::default()));
+    assert_eq!(same.volumes.len(), 1);
+    fs::write(f.target.join("debug/a"), "changed").unwrap();
+    assert_eq!(compare(f.scan()).items[0].status, "changed");
+    // Simulate removal externally by relocating the fixture outside the scan root.
+    fs::rename(&f.target, f.tmp.path().join("held")).unwrap();
+    let missing = f.scan();
+    let result = compare(missing);
+    assert_eq!(result.items[0].status, "missing");
+    assert_eq!(result.current, Some(Size::default()));
+    assert_eq!(result.reduction, Some(result.previous));
+    fs::create_dir_all(f.target.join("debug")).unwrap();
+    fs::write(f.target.join("debug/a"), "original").unwrap();
+    assert_eq!(compare(f.scan()).items[0].status, "changed");
+    assert_eq!(compare(missing).items[0].status, "missing");
+    fs::rename(f.target.join("debug"), f.target.join("custom")).unwrap();
+    let unclassified = compare(f.scan());
+    assert_eq!(unclassified.items[0].status, "changed");
+    assert!(unclassified.current.unwrap().allocated > 0);
+}
+
+#[test]
+fn verification_withholds_totals_on_partial_or_shared_observations() {
+    let f = Fixture::new();
+    let before = f.scan();
+    let id = f.id(before, "cargo.target");
+    let compare = |current| {
+        f.db.lock()
+            .unwrap()
+            .compare_cleanup(
+                PlanRequest {
+                    scan_id: before,
+                    candidate_ids: vec![id],
+                },
+                current,
+            )
+            .unwrap()
+    };
+    fs::hard_link(f.target.join("debug/a"), f.root.join("shared")).unwrap();
+    let shared = compare(f.scan());
+    assert_eq!(shared.items[0].status, "uncertain");
+    assert!(shared.current.is_none() && shared.reduction.is_none());
+    fs::rename(&f.target, f.tmp.path().join("held")).unwrap();
+    let mut partial = f.report();
+    partial.summary.skipped += 1;
+    let result = compare(f.save(partial));
+    assert_eq!(result.items[0].status, "uncertain");
+    assert!(result.reduction.is_none());
+    symlink("shared", &f.target).unwrap();
+    assert_eq!(compare(f.scan()).items[0].status, "uncertain");
+}
+
+#[test]
+fn comparison_rejects_bad_ids_pruned_scans_and_changed_scope() {
+    let f = Fixture::new();
+    let before = f.scan();
+    let id = f.id(before, "cargo.target");
+    let newer = f.scan();
+    let compare = |candidate, current| {
+        f.db.lock().unwrap().compare_cleanup(
+            PlanRequest {
+                scan_id: before,
+                candidate_ids: vec![candidate],
+            },
+            current,
+        )
+    };
+    assert!(compare(id, before).is_err());
+    assert!(compare(usize::MAX, newer).is_err());
+    assert!(compare(f.id(before, "python.venv"), newer).is_err());
+    f.change(ConfigChange::Theme(Theme::Light));
+    assert!(compare(id, newer).is_ok());
+    f.change(ConfigChange::SetPolicy {
+        policy: PolicyKind::Protected,
+        path: f.target.display().to_string(),
+    });
+    assert!(compare(id, newer).is_err());
+    f.change(ConfigChange::ScanSettings {
+        depth: 64,
+        concurrency: 2,
+        retention: 1,
+        exclusions: vec![],
+    });
+    assert!(compare(id, newer).unwrap_err().contains("pruned"));
+}
+
+#[test]
 fn mixed_results_deduplicate_and_count_only_verified_storage() {
     let f = Fixture::new();
     let scan = f.scan();

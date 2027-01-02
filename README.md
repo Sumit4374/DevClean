@@ -2,7 +2,7 @@
 
 **Read-only Linux alpha candidate · v0.1.0-alpha.1**
 
-DevClean is a local, read-only Linux desktop utility for developers. It shows how much storage projects, shared dependency stores, build caches and installed toolchains use. It explains the evidence for each match and what you would need to restore it.
+DevClean is a local developer storage analyzer and guided cleanup assistant for Linux. It shows how much storage projects, shared dependency stores, build caches and installed toolchains use. It explains the evidence for each match and how to regenerate build outputs.
 
 **DevClean analyzes storage and validates cleanup previews. It cannot delete files, move them to trash or reclaim space automatically.** Scans start only when you request one.
 
@@ -36,7 +36,8 @@ For a self-contained local debug build with bundled web assets, use `pnpm tauri 
 1. Choose one or more folders in **Settings**. Check the full paths there before scanning. The top **Scan** button opens the native chooser when the list is empty and starts a scan after selection. Use **Settings** to remove a scan root.
 2. Start the scan. Pause, resume or cancel from the toolbar. A cancelled scan leaves the previous snapshot available.
 3. Explore folders by size, expand the tree, or use Ctrl+K to search. Select a project to inspect its dependencies and builds. Settings controls theme, units, scope, depth, workers, exclusion globs and history retention.
-4. Use **Show scan details** for detected storage by risk. Select up to 128 artifacts for the **Cleanup Queue** and choose **Dry-run preview**. DevClean checks the selected folders again and shows validated estimates, rejections and restoration guidance. Plans expire after five minutes. Use **Revalidate** to check again or **Cancel plan** to cancel. Older snapshots without subtree evidence require a new scan. Cleanup execution is unavailable.
+4. Use **Show scan details** for detected storage by risk. Select up to 128 artifacts for the **Cleanup Queue** and choose **Validate cleanup**. Review the evidence, regeneration instructions and rejected paths. Previews expire after five minutes. Use **Revalidate** to check again or **Cancel plan** to cancel.
+5. Use **Open location** or **Copy path** from a validated preview. If you make changes yourself, keep your selection and choose **Rescan and verify**. Keep at least two scans in Settings. The comparison shows changes in observed storage and a separate filesystem free-space measurement.
 
 When upgrading from Phase 2A, open **Settings**, choose each previously selected folder again and run a new scan. The app keeps older history for browsing. It also requests renewed approval when a directory is replaced or its mount identity changes. A settings conflict reloads the latest configuration for review.
 
@@ -62,6 +63,14 @@ Inventory is held in memory until the app closes. The [Phase 3B report](docs/pha
 Open **AI Models** and select **Discover libraries** to check known local model and dataset directories. Confirm each folder in the native picker. For a custom library, select **Custom models** or **LM Studio** and choose **Choose model folder**. **Refresh all approved roots** starts a regular scan that includes your other approved folders.
 
 Search names and revisions, filter by format or ecosystem, and open a record to see its logical size and shared storage. The overview charges shared inodes once. Model storage stays outside cleanup previews and estimates. The [Phase 3C report](docs/phase-3c-report.md) lists supported paths and includes [desktop captures](docs/phase-3c-overview.png).
+
+## Guided cleanup and recovery tests
+
+The [guided cleanup guide](docs/guided-cleanup.md) covers artifact risks, manual review, saved scan comparisons and partial results. The [Phase 4B report](docs/phase-4b-report.md) includes native screenshots and verification results. A reduction in observed storage does not establish what caused it or how much disk space became available.
+
+The regular desktop displays read-only Cleanup History. A separate Rust unit-test desktop creates two synthetic Cargo projects and supports native confirmation, same-filesystem quarantine and restoration. Closing the test discards its temporary workspace. Quarantine keeps the data on disk.
+
+The [Phase 4A report](docs/phase-4a-report.md) includes the test command, native screenshots and the source replacement race that blocks production execution.
 
 ## Storage and privacy
 

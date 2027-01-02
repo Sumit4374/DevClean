@@ -95,6 +95,8 @@ export function Space({ size }: { size: Size }) {
 }
 export function FolderActions({ id, path }: { id: number; path: string }) {
   const report = useWorkspace((s) => s.report);
+  const fixture = useWorkspace((s) => s.config.fixture);
+  if (fixture) return null;
   const error = (e: unknown) => useWorkspace.setState({ error: String(e) });
   return (
     <div className="flex gap-1">
@@ -125,6 +127,8 @@ export function FolderActions({ id, path }: { id: number; path: string }) {
 export function Choose({ primary = false }: { primary?: boolean }) {
   const busy = useWorkspace((s) => s.busy);
   const update = useWorkspace((s) => s.update);
+  const fixture = useWorkspace((s) => s.config.fixture);
+  if (fixture) return null;
   return (
     <Button
       variant={primary ? "primary" : "outline"}
@@ -152,7 +156,7 @@ export function Empty({
       <ScanLine size={32} />
       <h2>{title}</h2>
       <p>{detail}</p>
-      <Button variant="primary" disabled={busy} onClick={scan}>
+      <Button variant="primary" disabled={busy} onClick={() => scan()}>
         <ScanLine />
         Scan folders
       </Button>
@@ -160,10 +164,11 @@ export function Empty({
   );
 }
 export function ReadOnly() {
+  const fixture = useWorkspace((s) => s.config.fixture);
   return (
     <span className="inline-flex items-center gap-1.5 text-xs muted">
       <ShieldCheck size={15} />
-      Read-only
+      {fixture ? "Synthetic fixture only" : "Read-only"}
     </span>
   );
 }

@@ -273,9 +273,20 @@ pub struct Project {
     pub protected: bool,
     pub partial: bool,
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScanObservation {
+    pub scope: [u8; 32],
+    pub available: std::collections::BTreeMap<String, u64>,
+    pub partial: bool,
+    #[serde(default)]
+    pub shared: bool,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation: Option<ScanObservation>,
     #[serde(default)]
     pub depth: Option<u16>,
     #[serde(default)]

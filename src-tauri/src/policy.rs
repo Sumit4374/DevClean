@@ -62,6 +62,23 @@ pub struct Policy<'a> {
     globs: GlobSet,
 }
 impl<'a> Policy<'a> {
+    // Bind comparisons to scan scope, independently of appearance and retention.
+    pub(crate) fn scope(&self) -> Result<[u8; 32], String> {
+        use sha2::{Digest, Sha256};
+        let c = self.config;
+        let data = serde_json::to_vec(&(
+            &c.roots,
+            &c.grants,
+            &c.excluded,
+            &c.protected,
+            &c.application_paths,
+            &c.environments,
+            c.settings.depth,
+            &c.settings.exclusions,
+        ))
+        .map_err(|e| e.to_string())?;
+        Ok(Sha256::digest(data).into())
+    }
     pub fn new(config: &'a Config) -> Result<Self, String> {
         for path in config.protected.iter().chain(&config.excluded) {
             validate_path(path)?
@@ -164,7 +181,11 @@ impl<'a> Policy<'a> {
         !critical(path)
             && !Self::intersects(&self.protected, path)
             && !Self::intersects(&self.excluded, path)
-            && !self.config.environments.keys().any(|p| path.starts_with(p) || Path::new(p).starts_with(path))
+            && !self
+                .config
+                .environments
+                .keys()
+                .any(|p| path.starts_with(p) || Path::new(p).starts_with(path))
             && !self.excluded(path, path)
     }
     pub fn apply(&self, summary: &mut Summary) {

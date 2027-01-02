@@ -18,6 +18,8 @@ import type {
   PlanStatus,
   PlanView,
   CleanupOperation,
+  Comparison,
+  Selection,
 } from "./model";
 
 function call<T>(name: string, args?: Record<string, unknown>) {
@@ -77,6 +79,15 @@ export const api = {
   snapshot: (scan: number | null) => call<Summary | null>("snapshot", { scan }),
   history: () => call<History[]>("history"),
   cleanupHistory: () => call<CleanupOperation[]>("cleanup_history"),
+  fixtureOperation: (
+    request:
+      | { kind: "move"; planId: string }
+      | { kind: "restore"; operationId: string; candidateId: number },
+  ) => call<CleanupOperation>("fixture_operation", { request }),
+  fixtureProgress: (update: (op: CleanupOperation) => void) =>
+    listen<CleanupOperation>("fixture-progress", (e) => update(e.payload)),
+  cancelFixture: (id: string) => call<void>("cancel_fixture_operation", { id }),
+  reopenFixture: () => call<void>("reopen_fixture"),
   children: (scan: number, parent: number | null, request: PageRequest = {}) =>
     call<DirectoryPage>("children", { scan, parent, request }),
   ancestors: (scan: number, id: number) =>
@@ -84,6 +95,10 @@ export const api = {
   search: (scan: number, query: string) =>
     call<Entry[]>("search_nodes", { scan, query }),
   open: (scan: number, id: number) => call<void>("open_folder", { scan, id }),
+  openCandidate: (planId: string, candidateId: number) =>
+    call<void>("open_candidate", { planId, candidateId }),
+  compare: (request: Selection, currentScan: number) =>
+    call<Comparison>("compare_cleanup", { request, currentScan }),
   createPlan: (scanId: number, candidateIds: number[]) =>
     call<PlanView>("create_cleanup_plan", {
       request: { scanId, candidateIds },

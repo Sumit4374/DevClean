@@ -403,6 +403,19 @@ impl Store {
             .query_row(params![scan, id as i64], read_node)
             .map_err(db_error)
     }
+    pub(crate) fn verification_nodes(
+        &self,
+        scan: i64,
+        paths: &str,
+    ) -> Result<std::collections::HashMap<String, Node>> {
+        let mut stmt = self.0.prepare_cached(&format!(
+            "SELECT {NODE_FIELDS} FROM nodes WHERE scan=? AND path IN (SELECT value FROM json_each(?))"
+        )).map_err(db_error)?;
+        stmt.query_map(params![scan, paths], read_node)
+            .map_err(db_error)?
+            .map(|row| row.map(|node| (node.path.clone(), node)).map_err(db_error))
+            .collect()
+    }
     pub fn children(
         &self,
         scan: i64,

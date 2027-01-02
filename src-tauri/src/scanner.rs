@@ -520,10 +520,14 @@ pub fn scan(
     summary.files = reader.files.load(Relaxed);
     summary.directories = reader.directories.load(Relaxed) as usize;
     let mut changed_roots = vec![false; config.roots.len()];
+    let mut available = BTreeMap::new();
     for (i, path) in config.roots.iter().enumerate() {
         let current = open_folder(Path::new(path))
-            .and_then(fs::fstat)
             .ok()
+            .filter(|fd| config.grants[path].matches(fd));
+        let current = current
+            .as_ref()
+            .and_then(|fd| fs::fstat(fd).ok())
             .map(|st| Identity::from(&st));
         if current != Some(identities[i]) {
             changed_roots[i] = true;
@@ -532,6 +536,10 @@ pub fn scan(
             if summary.warnings.len() < 20 && !summary.warnings.contains(path) {
                 summary.warnings.push(path.clone())
             }
+        } else if let Ok(stat) = fs::fstatvfs(&reader.roots[i])
+            && let Some(bytes) = stat.f_bavail.checked_mul(stat.f_frsize)
+        {
+            available.insert(path.clone(), bytes);
         }
     }
     for id in (0..nodes.len()).rev() {
@@ -680,6 +688,14 @@ pub fn scan(
         binding.grant = config.grants.get(&binding.root).cloned();
         c.identity = Some(binding);
     }
+    summary.observation = Some(ScanObservation {
+        scope: reader.policy.scope()?,
+        available,
+        partial: nodes.iter().any(|node| node.partial),
+        shared: evidence[..config.roots.len()]
+            .iter()
+            .any(|item| item.hard_links > 0),
+    });
     reader.policy.apply(&mut summary);
     summary.finished = SystemTime::now()
         .duration_since(UNIX_EPOCH)

@@ -1,4 +1,6 @@
 //! Read-only plans are immutable observations. Lifecycle state belongs to the registry.
+#[cfg(all(test, feature = "desktop", feature = "custom-protocol"))]
+mod desktop_fixture;
 #[cfg(test)]
 mod executor;
 mod journal;
@@ -9,6 +11,7 @@ mod operation_tests;
 #[cfg(test)]
 mod recovery;
 mod validate;
+mod verification;
 use crate::{
     model::{Candidate, Config},
     policy::Policy,
@@ -26,6 +29,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use validate::Inspection;
+pub use verification::*;
 
 const LIFETIME: Duration = Duration::from_secs(300);
 const MAX_PLANS: usize = 16;
@@ -281,6 +285,56 @@ impl Planner {
     pub fn get(&self, db: &Mutex<Store>, id: &str) -> Result<PlanView, String> {
         self.inspect(db, id, None, Record::view)
     }
+    pub fn location(
+        &self,
+        db: &Mutex<Store>,
+        id: &str,
+        candidate_id: usize,
+    ) -> Result<String, String> {
+        let _gate = self
+            .gate
+            .try_lock()
+            .map_err(|_| "Wait for validation to finish")?;
+        let view = self.get(db, id)?;
+        let stale = "Validate this candidate again before opening it.";
+        if view.status != CleanupPlanStatus::Ready {
+            return Err(stale.into());
+        }
+        let item = view
+            .plan
+            .items
+            .iter()
+            .find(|item| item.candidate_id == candidate_id)
+            .ok_or(stale)?;
+        if !matches!(item.result, ValidationResult::Validated { .. }) {
+            return Err(stale.into());
+        }
+        let (_, config, summary) = db.lock().unwrap().plan_source(view.plan.scan_id)?;
+        let candidate = summary
+            .candidates
+            .iter()
+            .find(|c| c.id == candidate_id)
+            .ok_or(stale)?;
+        let mut inspection = Inspection {
+            policy: Policy::new(&config)?,
+            config: &config,
+            cancelled: &AtomicBool::new(false),
+            remaining: MAX_ENTRIES,
+        };
+        let fresh = inspect_item(
+            candidate,
+            &HashMap::from([(candidate_id, candidate)]),
+            &mut inspection,
+        );
+        self.observe(db, candidate, &fresh)?;
+        if let ValidationResult::Rejected { reason, .. } = fresh.result {
+            return Err(reason);
+        }
+        if self.status(db, id)?.status != CleanupPlanStatus::Ready {
+            return Err(stale.into());
+        }
+        Ok(candidate.path.clone())
+    }
     pub fn status(&self, db: &Mutex<Store>, id: &str) -> Result<PlanState, String> {
         self.inspect(db, id, None, |r| PlanState {
             status: r.status,
@@ -441,6 +495,34 @@ mod tests {
         record.deadline = Instant::now() + LIFETIME;
         record.transition(&db, None).unwrap();
         assert_eq!(record.status, CleanupPlanStatus::Expired);
+    }
+
+    #[test]
+    fn expired_location_cannot_launch_even_with_unchanged_evidence() {
+        let fixture = executor::Fixture::seeded(1).unwrap();
+        let scan = fixture.scan().unwrap();
+        let id = fixture
+            .db
+            .lock()
+            .unwrap()
+            .summary(Some(scan))
+            .unwrap()
+            .unwrap()
+            .candidates[0]
+            .id;
+        let planner = Planner::default();
+        let view = planner
+            .create(
+                &fixture.db,
+                PlanRequest {
+                    scan_id: scan,
+                    candidate_ids: vec![id],
+                },
+                |_| {},
+            )
+            .unwrap();
+        planner.plans.lock().unwrap()[0].deadline = Instant::now();
+        assert!(planner.location(&fixture.db, &view.plan.id, id).is_err());
     }
 
     #[test]

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased — Phase 4B
+
+- Added guided artifact review, regeneration instructions, native folder handoff and explicit path copying to the read-only desktop.
+- Added **Rescan and verify** and comparison of retained scans. Missing, changed, unchanged and uncertain observations are reported per path. Filesystem free-space measurements appear separately.
+- Added tests for changed and recreated artifacts, partial scans, shared storage, stale previews, failed rescans and both desktop themes. See the [Phase 4B report](docs/phase-4b-report.md).
+
+## Unreleased — Phase 4A
+
+- Added an isolated desktop test for synthetic Cargo targets with native confirmation, quarantine, progress, cancellation and restoration. Regular builds remain read-only.
+- Extended Cleanup History with project and recovery details, restored bytes, independent free-space measurements and intervention warnings for uncertain outcomes.
+- Added fresh restoration checks, action-specific cancellation and journal reconciliation tests. The [Phase 4A report](docs/phase-4a-report.md) documents the reproduced source replacement race that blocks production use.
+
 ## Unreleased — Phase 3C
 
 - Added AI Models for Ollama, Hugging Face, LM Studio, PyTorch, Keras and custom model folders. Discovery and scanning require separate user actions.

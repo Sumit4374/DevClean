@@ -9,6 +9,9 @@ import {
   type Summary,
   type Project,
   type Candidate,
+  type CleanupOperation,
+  type Comparison,
+  type Selection,
 } from "./model";
 
 export type Page =
@@ -44,6 +47,8 @@ function index(report: Summary | null) {
 }
 function reportState(report: Summary | null) {
   return {
+    comparison: null,
+    historical: false,
     report,
     index: index(report),
     selected: new Set<number>(),
@@ -81,6 +86,11 @@ interface Workspace {
   ecosystem: string;
   sort: string;
   busy: boolean;
+  recovery: CleanupOperation | "starting" | null;
+  historical: boolean;
+  runFixture: (
+    request: Parameters<typeof api.fixtureOperation>[0],
+  ) => Promise<void>;
   session: ScanUpdate | null;
   message: string;
   error: string;
@@ -92,7 +102,9 @@ interface Workspace {
   ) => void;
   load: () => Promise<void>;
   update: (action: () => Promise<Config>) => Promise<void>;
-  scan: () => Promise<void>;
+  comparison: Comparison | null;
+  verification: Selection | null;
+  scan: (verification?: Selection) => Promise<void>;
   receive: (update: ScanUpdate) => Promise<void>;
   select: (id: number) => void;
   show: (report: Summary) => void;
@@ -103,6 +115,40 @@ export const useWorkspace = create<Workspace>((set, get) => ({
   ...reportState(null),
   search: false,
   busy: false,
+  recovery: null,
+  verification: null,
+  runFixture: async (request) => {
+    if (!get().config.fixture || get().busy || get().recovery) return;
+    set({ recovery: "starting", error: "", message: "" });
+    let unlisten: (() => void) | undefined;
+    try {
+      unlisten = await api.fixtureProgress((op) => {
+        if (
+          get().recovery &&
+          (request.kind === "move"
+            ? op.planId === request.planId
+            : op.id === request.operationId)
+        )
+          set({ recovery: op });
+      });
+      const result = await api.fixtureOperation(request);
+      if (
+        result.items.some(
+          (item) =>
+            item.status === "moved" ||
+            item.status === "restored" ||
+            item.status === "uncertain",
+        )
+      )
+        set({ selected: new Set(), historical: true });
+    } catch (error) {
+      set({ error: String(error), selected: new Set(), historical: true });
+    } finally {
+      unlisten?.();
+      set({ recovery: null, page: "Cleanup History" });
+      void client.invalidateQueries({ queryKey: ["cleanup-history"] });
+    }
+  },
   session: null,
   message: "",
   error: "",
@@ -177,7 +223,7 @@ export const useWorkspace = create<Workspace>((set, get) => ({
             return item && !blocked(item);
           }),
         );
-        set({ report, index: next, selected });
+        set({ report, index: next, selected, comparison: null });
       }
     } catch (error) {
       if (changed && previous && get().report === previous) {
@@ -188,9 +234,27 @@ export const useWorkspace = create<Workspace>((set, get) => ({
       set({ error: String(error) });
     }
   },
-  scan: async () => {
-    if (get().busy) return;
-    set({ busy: true, session: null, error: "", message: "" });
+  scan: async (verification) => {
+    if (get().busy || get().recovery) return;
+    if (
+      verification &&
+      (get().config.fixture ||
+        !get().config.roots.length ||
+        get().config.settings.retention < 2)
+    ) {
+      set({
+        error:
+          "Verification requires approved roots and retention of at least two scans.",
+      });
+      return;
+    }
+    set({
+      busy: true,
+      session: null,
+      error: "",
+      message: "",
+      verification: verification ?? null,
+    });
     try {
       if (!get().config.roots.length) {
         const config = await api.choose(get().config.generation);
@@ -212,7 +276,7 @@ export const useWorkspace = create<Workspace>((set, get) => ({
         await get().update(api.config);
         if (get().config.reapproval.length) get().navigate("Settings");
       }
-      set({ busy: !!get().session, error: String(error) });
+      set({ busy: !!get().session, error: String(error), verification: null });
     }
   },
   receive: async (update) => {
@@ -231,10 +295,16 @@ export const useWorkspace = create<Workspace>((set, get) => ({
         const report = await api.snapshot(update.snapshot);
         if (!report) throw Error("Scan results are no longer available");
         const page = get().page;
+        const verification = get().verification;
         get().show(report);
         if (page === "Developer Environments" || page === "AI Models")
           set({ page });
         await refreshHistory();
+        if (verification) {
+          set({ page: "Cleanup Queue" });
+          const comparison = await api.compare(verification, report.id);
+          if (get().report === report) set({ comparison });
+        }
       } else if (update.phase === "cancelled")
         set({
           message: get().report
@@ -251,7 +321,7 @@ export const useWorkspace = create<Workspace>((set, get) => ({
     } catch (error) {
       set({ error: String(error) });
     } finally {
-      set({ busy: false, session: null });
+      set({ busy: false, session: null, verification: null });
     }
   },
   show: (report) =>

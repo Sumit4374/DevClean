@@ -17,6 +17,8 @@ Rules require a direct child of the project except for nested Python bytecode ca
 
 Confidence describes evidence for the classification. Risk describes potential loss. For example, pyvenv.cfg with a bin directory gives high confidence in a virtual environment, while its contents remain high risk. A pnpm layout or npm binary directory strengthens dependency evidence. Links alone do not block review. They raise low risk to review-required, and charged hard-link bytes are excluded from estimates. Sensitive names, special files, protected paths and incomplete results block selection.
 
+See [Guided cleanup](guided-cleanup.md) for manual review and comparisons. Go and Android guidance covers project context. A Go manifest or Gradle project alone does not establish a disposable directory.
+
 ## Developer Environments
 
 **Discover locations** probes known directories using the desktop process environment. Below, `cache` means `XDG_CACHE_HOME` or `~/.cache`, and `data` means `XDG_DATA_HOME` or `~/.local/share`. Overrides are path hints. DevClean checks the directory itself and a small set of known marker names. It does not run tools, inspect settings files or walk the home directory.

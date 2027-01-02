@@ -47,6 +47,7 @@ pub enum OperationFailure {
     Collision,
     PermissionDenied,
     CrossDevice,
+    DiskFull,
     IdentityChanged,
     Interrupted,
     Filesystem(String),

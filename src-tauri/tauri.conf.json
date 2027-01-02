@@ -31,7 +31,7 @@
     "license": "MIT",
     "licenseFile": "../LICENSE",
     "shortDescription": "Read-only developer storage analyzer",
-    "longDescription": "Inspect local development folders, find build artifacts and dependencies, and validate read-only cleanup previews.",
+    "longDescription": "Analyze developer storage, review cleanup guidance and compare observations after manual changes.",
     "linux": {
       "deb": {
         "depends": ["xdg-desktop-portal"],

@@ -73,3 +73,19 @@ Model discovery probes directory metadata and allowlisted cache settings. The na
 The only model file contents read are bounded, regular Ollama manifests in approved libraries. Descriptor-relative opens reject links and mount crossings. File identity and size are checked around the read. Only layer and configuration digest references are used. Hugging Face links are interpreted as text and matched against observed sibling blobs. No model weights, checkpoints, token files or configuration contents are loaded.
 
 Model metadata, including names, paths, tags and revisions, can appear in local SQLite history. Shared attribution describes the observed scope. It cannot establish whether an item is unused or safe to remove. Model libraries and detected weight evidence protect intersecting cleanup candidates. See the [Phase 3C report](docs/phase-3c-report.md).
+
+## Phase 4A interactive recovery test
+
+The separate Rust unit-test application owns its temporary projects, quarantine and journal. Its request accepts a plan ID or a receipt identified by operation and candidate IDs. Rust constructs the native dialog from validated records. A Yes response authorizes one exact action for at most 60 seconds. The renderer receives no token and supplies no destination. Normal desktop builds have no execution handler.
+
+Only seeded, high-confidence, low-risk Cargo targets qualify. The test checks the current policy, root and project identity, metadata fingerprint, mount and vacant destination again after committing the intent. It uses no-replace renames in both directions. A recorded intention without a verified result requires manual review. Recovery never automatically retries it.
+
+**Production enablement is blocked.** A competing writer can replace the source name after its last check. The test reproduced a wrong-object move in both directions. A parent descriptor, process mutex and advisory lock cannot exclude that writer. Detection after the rename leaves an uncertain outcome. A metadata fingerprint cannot prove content equality or regenerability. See the [Phase 4A report](docs/phase-4a-report.md) for the independent review, remaining durability checks and approval requirements.
+
+## Phase 4B guided cleanup
+
+The production desktop offers manual guidance and read-only verification. The candidate handoff accepts a preview ID and candidate ID. Rust resolves the current record and repeats the subtree, root, project and policy checks before asking GIO to open a directory. The file manager receives the path and can resolve it later. A concurrent replacement can change what it displays. Verify the folder and contents before taking any action.
+
+Copy path writes the displayed path to the clipboard on request. Clipboard managers may retain it. Commands appear as text. DevClean cannot verify that custom data is reproducible. Shared dependencies, protected paths, installed tools, model libraries and uncertain artifacts require preservation.
+
+Comparisons require retained snapshots with matching scope, approvals, exclusions and protection settings. A missing directory means the scan did not observe it. Partial or shared evidence can make a total unavailable. Filesystem counters reflect all activity on the device. See the [Phase 4B report](docs/phase-4b-report.md).

@@ -147,6 +147,7 @@ function Ecosystems({ report }: { report: Summary | null }) {
   );
 }
 export function Dashboard() {
+  const historical = useWorkspace((s) => s.historical);
   const report = useWorkspace((s) => s.report);
   const config = useWorkspace((s) => s.config);
   const navigate = useWorkspace((s) => s.navigate);
@@ -161,7 +162,7 @@ export function Dashboard() {
       { sort: "size", query: "", category: "" },
     ],
     queryFn: () => api.children(report!.id, null),
-    enabled: !!report,
+    enabled: !!report && !config.fixture,
   });
   const projects = useMemo(
     () =>
@@ -180,6 +181,31 @@ export function Dashboard() {
       ]).size,
     [projects, report],
   );
+  if (config.fixture && report)
+    return (
+      <div className="panel p-5">
+        <h2>
+          {historical ? "Historical fixture scan" : "Fixture scan"} {report.id}{" "}
+          · {date(report.finished)}
+        </h2>
+        <p>
+          {report.files} files · <Space size={report.size} /> scanned ·{" "}
+          {report.candidates.length} candidates
+        </p>
+        <p>
+          This is the last completed scan. Scan again to observe changes after a
+          move or restoration.
+        </p>
+        <div className="flex gap-3 mt-4">
+          <Button onClick={() => navigate("Cleanup Queue")}>
+            Review candidates
+          </Button>
+          <Button onClick={() => navigate("Cleanup History")}>
+            Recovery receipts
+          </Button>
+        </div>
+      </div>
+    );
   return (
     <>
       {!report && (
@@ -196,7 +222,11 @@ export function Dashboard() {
             <div className="flex gap-3 mt-5">
               {config.roots.length ? (
                 <>
-                  <Button variant="primary" disabled={busy} onClick={scan}>
+                  <Button
+                    variant="primary"
+                    disabled={busy}
+                    onClick={() => scan()}
+                  >
                     <ScanLine />
                     Start scan
                   </Button>

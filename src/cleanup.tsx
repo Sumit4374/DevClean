@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import type { PlanItem, PlanProgress, PlanView, PlanStatus } from "./model";
 import { Button, Modal, Space } from "./ui";
-import { ConfirmationDetails } from "./operations";
+import { ConfirmationDetails, RecoveryProgress } from "./operations";
+import { useWorkspace } from "./state";
+import { Guidance, LocationActions } from "./guidance";
 
 const messages: Record<PlanStatus, string> = {
   ready: "Validation complete",
@@ -47,8 +49,13 @@ function Results({ view }: { view: PlanView }) {
       {plan.warnings.map((warning) => (
         <p key={warning}>{warning}</p>
       ))}
-      <Group title="Validated" items={validated} clock={clock} />
-      <Group title="Rejected" items={rejected} clock={clock} />
+      <Group
+        title="Validated"
+        items={validated}
+        clock={clock}
+        planId={plan.id}
+      />
+      <Group title="Rejected" items={rejected} clock={clock} planId={plan.id} />
     </>
   );
 }
@@ -57,11 +64,15 @@ function Group({
   title,
   items,
   clock,
+  planId,
 }: {
   title: string;
   items: PlanItem[];
   clock: number;
+  planId: string;
 }) {
+  const fixture = useWorkspace((s) => s.config.fixture);
+  const candidates = useWorkspace((s) => s.index.candidates);
   if (!items.length) return null;
   return (
     <section className="mt-4">
@@ -91,10 +102,23 @@ function Group({
           {item.warnings.map((warning) => (
             <p key={warning}>{warning}</p>
           ))}
-          {item.restore && (
+          {fixture && item.result.status === "validated" && item.restore && (
             <p>
               Restoration guidance · <code>{item.restore}</code>
             </p>
+          )}
+          {!fixture && item.result.status === "validated" && (
+            <>
+              {candidates.get(item.candidateId) && (
+                <Guidance item={candidates.get(item.candidateId)!} validated />
+              )}
+              {!candidates.has(item.candidateId) && item.restore && (
+                <p>
+                  <code>{item.restore}</code>
+                </p>
+              )}
+              <LocationActions planId={planId} item={item} />
+            </>
           )}
         </div>
       ))}
@@ -112,6 +136,8 @@ export function PlanPreview({
   onClose: () => void;
 }) {
   const [attempt, setAttempt] = useState<number | null>(0);
+  const fixture = useWorkspace((s) => s.config.fixture);
+  const recovery = useWorkspace((s) => s.recovery);
   const [progress, setProgress] = useState<PlanProgress>();
   const [view, setView] = useState<PlanView>();
   const [error, setError] = useState("");
@@ -206,40 +232,52 @@ export function PlanPreview({
   const pending = attempt !== null && !view && !error;
   return (
     <Modal title="Dry-run preview" onClose={onClose}>
-      <p>Read-only preview. DevClean cannot move or delete files.</p>
-      {cancelling ? (
-        <p role="status">Cancelling plan…</p>
-      ) : error ? (
-        <p role="alert">{error}</p>
-      ) : view && current && review ? (
-        <ConfirmationDetails view={view} onBack={() => setReview(false)} />
-      ) : view ? (
-        <Results view={view} />
+      <p>
+        {fixture
+          ? "Synthetic targets only. Quarantine does not free disk space."
+          : "Read-only preview. Estimates describe observed artifacts. Review the contents and use your own tools for any cleanup."}
+      </p>
+      {recovery ? (
+        <RecoveryProgress />
       ) : (
-        <p role="status">
-          {pending
-            ? "Validating " +
-              (progress?.completed ?? 0) +
-              " of " +
-              (progress?.total ?? candidateIds.length)
-            : messages.cancelled}
-        </p>
+        <>
+          {cancelling ? (
+            <p role="status">Cancelling plan…</p>
+          ) : error ? (
+            <p role="alert">{error}</p>
+          ) : view && current && review ? (
+            <ConfirmationDetails view={view} onBack={() => setReview(false)} />
+          ) : view ? (
+            <Results view={view} />
+          ) : (
+            <p role="status">
+              {pending
+                ? "Validating " +
+                  (progress?.completed ?? 0) +
+                  " of " +
+                  (progress?.total ?? candidateIds.length)
+                : messages.cancelled}
+            </p>
+          )}
+          <div className="mt-4 flex flex-wrap gap-2">
+            {fixture && current && !error && !cancelling && !review && (
+              <Button onClick={() => setReview(true)}>
+                Review confirmation
+              </Button>
+            )}
+            <Button disabled={pending || cancelling} onClick={revalidate}>
+              Revalidate
+            </Button>
+            <Button
+              disabled={!id || (!pending && !current) || cancelling}
+              onClick={cancel}
+            >
+              Cancel plan
+            </Button>
+            <Button onClick={onClose}>Close preview</Button>
+          </div>
+        </>
       )}
-      <div className="mt-4 flex flex-wrap gap-2">
-        {current && !error && !cancelling && !review && (
-          <Button onClick={() => setReview(true)}>Review confirmation</Button>
-        )}
-        <Button disabled={pending || cancelling} onClick={revalidate}>
-          Revalidate
-        </Button>
-        <Button
-          disabled={!id || (!pending && !current) || cancelling}
-          onClick={cancel}
-        >
-          Cancel plan
-        </Button>
-        <Button onClick={onClose}>Close preview</Button>
-      </div>
     </Modal>
   );
 }

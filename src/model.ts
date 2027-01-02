@@ -51,6 +51,7 @@ export interface Settings {
   exclusions: string[];
 }
 export interface Config {
+  fixture?: boolean;
   generation: number;
   reapproval: string[];
   grants?: Record<string, { generation: number }>;
@@ -312,12 +313,31 @@ export interface CleanupOperation {
     estimatedRecoverable: Size;
     moved: Size;
     retained: Size;
+    restored?: Size;
     freeBefore: number | null;
     freeAfter: number | null;
   };
   warnings: string[];
   items: CleanupOperationItem[];
   restores?: RestoreOperation[];
+}
+export interface Selection {
+  scanId: number;
+  candidateIds: number[];
+}
+export interface Comparison {
+  previousScan: number;
+  currentScan: number;
+  previous: Size;
+  current: Size | null;
+  reduction: Size | null;
+  items: {
+    path: string;
+    previous: Size;
+    current: Size | null;
+    status: "missing" | "changed" | "unchanged" | "uncertain";
+  }[];
+  volumes: { root: string; previous: number; current: number }[];
 }
 export interface Summary {
   environments?: Inventory[];
